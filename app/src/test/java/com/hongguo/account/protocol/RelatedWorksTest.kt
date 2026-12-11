@@ -74,6 +74,14 @@ class RelatedWorksTest {
         assertTrue(RelatedWorks.nextSeason(listOf(work(1), work(2), work(3, upcoming = true), work(5)))!!.seasonNumber == 5)
     }
 
+    @Test fun explicitCurrentSeasonSelectsOnlyItsImmediateSuccessor() {
+        val works = listOf(work(1), work(31), work(33), work(34, upcoming = true))
+        assertEquals(31, RelatedWorks.nextSeason(works, "无灵证道第三十季")?.seasonNumber)
+        assertNull(RelatedWorks.nextSeason(works, "无灵证道第31季"))
+        assertEquals(true, RelatedWorks.nextSeason(works, "无灵证道第33季")?.upcoming)
+        assertNull(RelatedWorks.nextSeason(works, "无灵证道第34季"))
+    }
+
     @Test fun nextSeasonIsNullWhenCurrentIsNewestOrAmbiguous() {
         assertNull("没有缺口说明当前已是最新一季", RelatedWorks.nextSeason(listOf(work(1), work(2))))
         assertNull("多个缺口无法判断", RelatedWorks.nextSeason(listOf(work(1), work(4))))

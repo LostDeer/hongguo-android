@@ -349,7 +349,11 @@ internal fun rememberVideoPlayback(
 
                     override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                         // Publish seeks immediately so releasing the thumb never restores an old snapshot.
-                        if (isCurrent(active)) updateSnapshot(active)
+                        if (!isCurrent(active)) return
+                        if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                            slots.current?.video?.let { model.onPlaybackSeek(it.requestId) }
+                        }
+                        updateSnapshot(active)
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {

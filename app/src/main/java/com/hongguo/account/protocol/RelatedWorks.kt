@@ -136,7 +136,9 @@ object RelatedWorks {
      * season is the single gap in the numbering. No gap means the current work is the newest; several gaps are
      * ambiguous and return null instead of guessing.
      */
-    fun nextSeason(works: List<RelatedWork>): RelatedWork? {
+    fun nextSeason(works: List<RelatedWork>, currentTitle: String = ""): RelatedWork? {
+        val explicitSeason = parseSeasonNumber(currentTitle)
+        if (explicitSeason > 0) return works.firstOrNull { it.seasonNumber == explicitSeason + 1 }
         val seasons = works.filter { it.seasonNumber > 0 }.associateBy { it.seasonNumber }
         val newest = seasons.keys.maxOrNull() ?: return null
         if (newest - seasons.size != 1) return null

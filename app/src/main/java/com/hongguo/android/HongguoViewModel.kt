@@ -46,6 +46,7 @@ internal val libraryPersistence = CoroutineScope(SupervisorJob() + Dispatchers.I
 
 private const val PERIODIC_CHECKPOINT_INTERVAL_MS = 10_000L
 private const val PERIODIC_CLOUD_REPORT_INTERVAL_MS = 15_000L
+private const val NEXT_SEASON_CHECK_WINDOW_MS = 10_000L
 
 internal fun isPeriodicSaveDue(lastAtMs: Long, nowMs: Long, intervalMs: Long): Boolean =
     lastAtMs == 0L || nowMs < lastAtMs || nowMs - lastAtMs >= intervalMs
@@ -241,6 +242,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private var detailJob: Job? = null
     private var mediaJob: Job? = null
     private var nextPreload: EpisodePreload? = null
+    private val nextSeasonPlayback = NextSeasonPlayback(viewModelScope, ::loadNextSeason, ::finishSeason)
     private var playerForeground = false
     private var resumePreparationOnForeground = false
     private var bufferReadyForPrefetch = false
@@ -900,6 +902,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         preferences.edit().putBoolean("auto_play_next", enabled).apply()
         mutableState.update { it.copy(autoPlayNext = enabled) }
         if (!enabled) {
+            nextSeasonPlayback.cancel()
             val queued = state.value.queuedNextVideo
             if (queued != null) {
                 mutableState.update { it.copy(queuedNextVideo = null) }
@@ -1055,6 +1058,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun triggerSleepTimerPause(notice: String) {
+        nextSeasonPlayback.cancel()
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         mutableState.update {
@@ -1328,6 +1332,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         selected: Int,
         resume: LibraryEntry? = null,
         downloadId: String? = null,
+        automatic: Boolean = false,
     ) {
         val historyOwner = accounts.state.value.profile?.id
         detailHistoryOwner = historyOwner
@@ -1354,7 +1359,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 if (historyOwner != null) library.forHistoryOwner(historyOwner).refreshCard(cardSnapshot)
             }
         }
-        startEpisode(selected, resumeOverrideMs = position, downloadId = downloadId)
+        startEpisode(selected, resumeOverrideMs = position, downloadId = downloadId, automatic = automatic)
         if (downloadId == null) loadRelatedWorks(card.id, version)
     }
 
@@ -1510,6 +1515,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         if (historyOwner != accounts.state.value.profile?.id) return
         val uploadOwner = accounts.ownerKey
         if (historyOwner != accounts.state.value.profile?.id) return
+        nextSeasonPlayback.cancel()
         val local = run {
             val preferredId = downloadId ?: if (current.offlinePlayback) current.activeDownloadId else null
             completedDownload(detail.id, episode.id, preferredId)?.takeIf { downloadManager.setPlaybackInUse(it.id) }
@@ -1643,6 +1649,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
      * back on that page (or 继续播放) reopens the player where it was. Anything else that leaves the page releases it.
      */
     fun showDetailFromPlayer() {
+        nextSeasonPlayback.cancel()
         flushPendingPlaybackPosition()
         val current = state.value
         if (current.selectedCard == null || current.detail == null) return closePlayer()
@@ -1657,6 +1664,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closePlayer() {
+        nextSeasonPlayback.cancel()
         flushPendingPlaybackPosition()
         setSleepTimerOff(silent = true)
         playerCurrentlyPlaying = false
@@ -1707,6 +1715,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             if (state.value.backgroundPlayback && state.value.playerOpen) {
                 return
             }
+            nextSeasonPlayback.cancel()
             discardPrefetch()
             if (state.value.playerOpen && state.value.preparing) {
                 ++mediaVersion
@@ -1910,6 +1919,13 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         if (!isCurrentVideo(episodeId, requestId)) return
         // The player sends this observation only while it is actually playing.
         accountPlaybacks[requestId]?.let { it.watchState = it.watchState.onPlaying() }
+        if (remainingMs in 1..NEXT_SEASON_CHECK_WINDOW_MS) {
+            val current = state.value
+            val detail = current.detail
+            if (detail != null && current.episodePosition == detail.episodes.lastIndex && canContinueSeason(current)) {
+                nextSeasonPlayback.check(requestId, detail)
+            }
+        }
         if (!hasBufferForNextEpisode(bufferedAheadMs, remainingMs)) return
         bufferReadyForPrefetch = true
         prefetchNext()
@@ -1917,6 +1933,10 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
 
     fun onPlaybackStatus(episodeId: String, requestId: Long, status: String) {
         if (isCurrentVideo(episodeId, requestId)) mutableState.update { it.copy(playbackStatus = status) }
+    }
+
+    fun onPlaybackSeek(requestId: Long) {
+        if (state.value.video?.requestId == requestId) nextSeasonPlayback.onSeek()
     }
 
     fun onFirstFrame(episodeId: String, requestId: Long) {
@@ -1973,16 +1993,50 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         if (nextEpisode != null) {
             if (current.autoPlayNext) playEpisode(current.episodePosition + 1, automatic = true)
             else onPlaybackStatus(episodeId, requestId, "本集已播完，上滑观看下一集")
+        } else if (canContinueSeason(current)) {
+            nextSeasonPlayback.check(requestId, detail, ended = true)
         } else {
-            val next = RelatedWorks.nextSeason(current.related)
-            when {
-                next == null -> onPlaybackStatus(episodeId, requestId, "已播完最后一集")
-                next.upcoming -> onPlaybackStatus(episodeId, requestId, "已播完最后一集，${next.season}" +
-                    next.releaseText.ifEmpty { "待上线" } + "，可在详情页预约")
-                current.autoPlayNext -> playDrama(next.toCard())
-                else -> onPlaybackStatus(episodeId, requestId, "已播完最后一集，${next.season}可在详情页观看")
-            }
+            showSeasonEndStatus(episodeId, requestId, RelatedWorks.nextSeason(current.related, detail.title))
         }
+    }
+
+    private fun canContinueSeason(current: HongguoUiState) = current.playerOpen && current.autoPlayNext &&
+        !current.offlinePlayback && !current.sleepTimer.blocksAutoAdvance && (playerForeground || current.backgroundPlayback)
+
+    private suspend fun loadNextSeason(detail: DramaDetail): NextSeasonTarget? {
+        val next = try {
+            RelatedWorks.nextSeason(repository.related(detail.id), detail.title)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // 网络失败时仍可使用当前详情已确认可播放的下一季。
+            RelatedWorks.nextSeason(state.value.related, detail.title)?.takeUnless { it.upcoming } ?: throw error
+        } ?: return null
+        return NextSeasonTarget(next, if (next.upcoming) null else repository.details(next.toCard()))
+    }
+
+    private fun finishSeason(requestId: Long, result: Result<NextSeasonTarget?>) {
+        val current = state.value
+        val video = current.video ?: return
+        if (video.requestId != requestId || !canContinueSeason(current) || detailHistoryOwner != accounts.state.value.profile?.id) return
+        val next = result.getOrElse {
+            onPlaybackStatus(video.episodeId, requestId, readableFailure(it, "获取下一季"))
+            return
+        }
+        if (next?.detail == null) {
+            showSeasonEndStatus(video.episodeId, requestId, next?.work)
+        } else {
+            openPreparedDrama(next.work.toCard(), next.detail, selected = 0, automatic = true)
+        }
+    }
+
+    private fun showSeasonEndStatus(episodeId: String, requestId: Long, next: RelatedWork?) {
+        val message = when {
+            next == null -> "已播完最后一集"
+            next.upcoming -> "已播完最后一集，${next.season}${next.releaseText.ifEmpty { "待上线" }}，可在详情页预约"
+            else -> "已播完最后一集，${next.season}可在详情页观看"
+        }
+        onPlaybackStatus(episodeId, requestId, message)
     }
 
     private fun currentResumePositionMs(current: HongguoUiState): Long {
@@ -2092,6 +2146,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun cancelDetailAndMedia() {
+        nextSeasonPlayback.cancel()
         ++detailVersion
         ++mediaVersion
         detailJob?.cancel()
