@@ -32,9 +32,40 @@ class RelatedWorksTest {
         assertEquals(80, works[0].episodeCount)
     }
 
+    @Test fun parseKeepsAllDistinctWorksBeyondThirty() {
+        val expectedIds = (1..48).map { it.toString() }
+        val rows = (expectedIds + listOf("1", "48", "99")).map { row(it, 1004, "同IP") }
+        val works = RelatedWorks.parse(JSONObject(plan(*rows.toTypedArray())), currentId = "99")
+
+        assertEquals(expectedIds, works.map { it.series.id })
+    }
+
     @Test fun parseRejectsAFailedReply() {
         assertThrows(AccountProtocolException::class.java) { RelatedWorks.parse(JSONObject("""{"code":1}"""), "1") }
         assertThrows(AccountProtocolException::class.java) { RelatedWorks.parse(JSONObject("""{"code":0}"""), "1") }
+    }
+
+    @Test fun seasonOrderStartsAfterCurrentSeasonAndWrapsAround() {
+        val seasons = (48 downTo 1).filter { it != 30 }.map { work(it) }
+        val sameIp = RelatedWork(Series("991", "同名番外第2季"), "同IP", false)
+        val extra = RelatedWork(Series("992", "花絮"), "", false)
+        val ordered = RelatedWorks.inSeasonOrder(listOf(sameIp) + seasons + extra, "无灵证道第30季")
+
+        assertEquals((31..48).toList() + (1..29).toList(), ordered.dropLast(2).map { it.seasonNumber })
+        assertEquals(listOf(sameIp, extra), ordered.takeLast(2))
+    }
+
+    @Test fun seasonOrderHandlesMissingSeasonsAndNewestSeason() {
+        val works = listOf(work(29), work(32, upcoming = true), work(1))
+        assertEquals(listOf(32, 1, 29), RelatedWorks.inSeasonOrder(works, "无灵证道第三十季").map { it.seasonNumber })
+        assertEquals(listOf(1, 29, 32), RelatedWorks.inSeasonOrder(works, "无灵证道第33季").map { it.seasonNumber })
+    }
+
+    @Test fun seasonOrderUsesOnlyAnUnambiguousGapWhenTitleHasNoSeason() {
+        val works = listOf(work(4), work(1), work(3))
+        assertEquals(listOf(3, 4, 1), RelatedWorks.inSeasonOrder(works, "无灵证道").map { it.seasonNumber })
+        val ambiguous = listOf(work(5), work(1))
+        assertEquals(ambiguous, RelatedWorks.inSeasonOrder(ambiguous, "无灵证道"))
     }
 
     @Test fun nextSeasonIsTheOneAfterTheGap() {

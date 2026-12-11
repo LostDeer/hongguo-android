@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hongguo.account.AccountSessionStatus
 import com.hongguo.account.AccountViewModel
 import com.hongguo.account.protocol.RelatedWork
+import com.hongguo.account.protocol.RelatedWorks
 
 internal fun RelatedWork.toCard() = DramaCard(series.id, series.title, series.cover, episodeCount, series.description)
 
@@ -55,6 +56,8 @@ internal fun RelatedWorksSection(
     horizontalPadding: Int = 0,
 ) {
     if (state.related.isEmpty()) return
+    val currentTitle = state.detail?.title?.takeIf { it.isNotBlank() } ?: state.selectedCard?.title.orEmpty()
+    val orderedWorks = remember(state.related, currentTitle) { RelatedWorks.inSeasonOrder(state.related, currentTitle) }
     val account by accountModel.state.collectAsStateWithLifecycle()
     val owner = accountModel.ownerKey
     var confirmation by remember(state.selectedCard?.id, owner) { mutableStateOf<RelatedWork?>(null) }
@@ -81,7 +84,7 @@ internal fun RelatedWorksSection(
             contentPadding = PaddingValues(horizontal = horizontalPadding.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(state.related, key = { it.series.id }) { work ->
+            items(orderedWorks, key = { it.series.id }) { work ->
                 val reservedCard = account.reservationCard(work.series.id)
                 val reserved = reservedCard != null
                 val busy = (reservedCard?.id?.removePrefix("reservation:") ?: work.series.id) in account.reservationBusyIds

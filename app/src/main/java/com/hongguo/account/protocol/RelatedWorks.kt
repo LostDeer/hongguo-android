@@ -118,7 +118,17 @@ object RelatedWorks {
                 val season = tag.ifBlank { seasonNumber.takeIf { it > 0 }?.let { "第${it}季" }.orEmpty() }
                 RelatedWork(Series(id, title, cleanUrl(row.str("cover")), row.str("video_desc"),
                     if (upcoming) "待上线" else "全 $episodes 集"), season, upcoming, seasonNumber, episodes)
-            }.distinctBy { it.series.id }.take(30)
+            }.distinctBy { it.series.id }
+    }
+
+    /** 详情页先展示后续季，再从第一季排起；其他相关作品保留原有相对顺序。 */
+    internal fun inSeasonOrder(works: List<RelatedWork>, currentTitle: String): List<RelatedWork> {
+        val current = parseSeasonNumber(currentTitle).takeIf { it > 0 }
+            ?: nextSeason(works)?.let { it.seasonNumber - 1 }
+            ?: return works
+        val (seasons, otherWorks) = works.partition { it.seasonNumber > 0 }
+        val order = compareBy<RelatedWork> { it.seasonNumber <= current }.thenBy { it.seasonNumber }
+        return seasons.sortedWith(order) + otherWorks
     }
 
     /**
@@ -129,7 +139,8 @@ object RelatedWorks {
     fun nextSeason(works: List<RelatedWork>): RelatedWork? {
         val seasons = works.filter { it.seasonNumber > 0 }.associateBy { it.seasonNumber }
         val newest = seasons.keys.maxOrNull() ?: return null
-        val current = (1..newest).filter { it !in seasons }.singleOrNull() ?: return null
+        if (newest - seasons.size != 1) return null
+        val current = (1..newest).first { it !in seasons }
         return seasons[current + 1]
     }
 }
