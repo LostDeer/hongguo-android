@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -149,13 +150,21 @@ internal fun Modifier.pagerSlidingIndicator(
 /** Filled capsule behind the selected segment of a segmented control, sliding between segments. */
 @Composable
 internal fun Modifier.slidingPill(state: TabIndicatorState, selected: Any, color: Color, corner: Dp,
-                                  vertical: Dp = 0.dp): Modifier {
+                                  vertical: Dp = 0.dp, border: Color? = null): Modifier {
     val track = rememberIndicatorTrack(state, selected)
     return drawBehind {
         val (left, w) = track.current() ?: return@drawBehind
         val inset = vertical.toPx()
-        drawRoundRect(color, topLeft = Offset(left, inset), size = Size(w, size.height - inset * 2),
+        val h = size.height - inset * 2
+        drawRoundRect(color, topLeft = Offset(left, inset), size = Size(w, h),
             cornerRadius = CornerRadius(corner.toPx()))
+        if (border != null) {
+            val stroke = 1.dp.toPx()
+            val half = stroke / 2
+            drawRoundRect(border, topLeft = Offset(left + half, inset + half),
+                size = Size(w - stroke, h - stroke), cornerRadius = CornerRadius((corner.toPx() - half).coerceAtLeast(0f)),
+                style = Stroke(stroke))
+        }
     }
 }
 
@@ -192,18 +201,29 @@ internal fun adjacentHomeFeed(current: HomeFeed, deltaX: Float): HomeFeed? {
     return HomeFeedOrder.getOrNull(next)
 }
 
-/**
- * Horizontal swipe gesture to switch between [HomeFeedOrder] channels on any Home screen.
- * Runs on [PointerEventPass.Main] so child horizontal scrollers (e.g. continue-watching rails) claim drags first,
- * ignores system edge-back zones, and yields immediately to vertical scrolls or multi-touch gestures.
- */
 internal fun Modifier.homeFeedSwipe(
     current: HomeFeed,
     enabled: Boolean = true,
     onSwitch: (HomeFeed) -> Unit,
+): Modifier = channelSwipe(
+    enabled = enabled,
+    canStart = { adjacentHomeFeed(current, it) != null },
+    onSwitch = { adjacentHomeFeed(current, it)?.let(onSwitch) },
+)
+
+/**
+ * Child scrollers get first refusal on the Main pass. Leave edge gestures, vertical scrolling and
+ * multi-touch alone. Report a signed page offset while dragging, and commit at most one channel on up.
+ */
+internal fun Modifier.channelSwipe(
+    enabled: Boolean,
+    canStart: (Float) -> Boolean = { true },
+    onDrag: ((Float) -> Unit)? = null,
+    onSwitch: (Float) -> Unit,
 ): Modifier = composed {
-    val latestFeed by rememberUpdatedState(current)
+    val latestCanStart by rememberUpdatedState(canStart)
     val latestEnabled by rememberUpdatedState(enabled)
+    val latestDrag by rememberUpdatedState(onDrag)
     val latestSwitch by rememberUpdatedState(onSwitch)
     pointerInput(Unit) {
         val touchSlop = viewConfiguration.touchSlop
@@ -224,51 +244,33 @@ internal fun Modifier.homeFeedSwipe(
             var totalDx = 0f
             var totalDy = 0f
             var lockedHorizontal = false
-            var cancelled = false
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                val pressed = event.changes.filter { it.pressed }
-                if (pressed.size > 1) {
-                    cancelled = true
-                    break
-                }
-                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                if (!change.pressed) {
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.singleOrNull() ?: return@awaitEachGesture
+                    if (change.id != pointerId || !latestEnabled) return@awaitEachGesture
                     velocityTracker.addPointerInputChange(change)
-                    break
-                }
-                if (change.isConsumed && !lockedHorizontal) {
-                    cancelled = true
-                    break
-                }
-                val delta = change.positionChange()
-                totalDx += delta.x
-                totalDy += delta.y
-                velocityTracker.addPointerInputChange(change)
-                if (!lockedHorizontal) {
-                    if (abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx)) {
-                        cancelled = true
-                        break
-                    }
-                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.5f) {
-                        if (adjacentHomeFeed(latestFeed, totalDx) == null) {
-                            cancelled = true
-                            break
-                        }
+                    if (!change.pressed) break
+                    if (change.isConsumed && !lockedHorizontal) return@awaitEachGesture
+                    val delta = change.positionChange()
+                    totalDx += delta.x
+                    totalDy += delta.y
+                    if (!lockedHorizontal) {
+                        if (abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx)) return@awaitEachGesture
+                        if (abs(totalDx) <= touchSlop || abs(totalDx) <= abs(totalDy) * 1.5f) continue
+                        if (!latestCanStart(totalDx)) return@awaitEachGesture
                         lockedHorizontal = true
-                        change.consume()
                     }
-                } else {
                     change.consume()
+                    latestDrag?.invoke((totalDx / (2f * distanceThresholdPx)).coerceIn(-1f, 1f))
                 }
-            }
-            if (!cancelled && lockedHorizontal && latestEnabled) {
+                if (!lockedHorizontal) return@awaitEachGesture
                 val vx = velocityTracker.calculateVelocity().x
                 val committed = abs(totalDx) >= distanceThresholdPx ||
                     (abs(totalDx) >= flingDistancePx && abs(vx) >= flingVelocityPx && (totalDx * vx) > 0f)
-                if (committed) {
-                    adjacentHomeFeed(latestFeed, totalDx)?.let(latestSwitch)
-                }
+                if (committed) latestSwitch(totalDx)
+            } finally {
+                if (lockedHorizontal) latestDrag?.invoke(0f)
             }
         }
     }

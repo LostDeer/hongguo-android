@@ -6,6 +6,7 @@ import com.hongguo.account.protocol.RelatedWork
 import com.hongguo.account.protocol.UpcomingRankPage
 import com.hongguo.account.protocol.WebsiteCatalogClient
 import com.hongguo.account.protocol.RelatedWorksClient
+import com.hongguo.api.core.Safeguards
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import com.hongguo.api.service.Client
@@ -78,6 +79,9 @@ data class DramaDetail(
     val hotScore: Long = 0,
     /** Followers/favorites count from the detail payload. */
     val favorites: Long = 0,
+    /** True for a running series, false for a completed series, null when unspecified. */
+    val serializing: Boolean? = null,
+    val updateFrequency: String = "",
 )
 
 data class DramaPage(
@@ -184,7 +188,34 @@ class DramaRepository {
     }
 
     suspend fun details(card: DramaCard): DramaDetail = runInterruptible(Dispatchers.IO) {
-        val result = Client.getEpisodes(card.id)
+        detail(card, Client.getEpisodes(card.id))
+    }
+
+    /** Refresh only the supplied series. Callers keep their local snapshot for missing IDs. */
+    suspend fun refreshedDetails(cards: List<DramaCard>): Map<String, DramaDetail> {
+        val validId = Regex("[0-9]{1,30}")
+        val requests = cards.filter { validId.matches(it.id) }.distinctBy { it.id }
+        val updated = linkedMapOf<String, DramaDetail>()
+        for (batch in requests.chunked(Client.EPISODE_BATCH_SIZE)) {
+            currentCoroutineContext().ensureActive()
+            try {
+                runInterruptible(Dispatchers.IO) {
+                    val response = Client.refreshEpisodesBatch(batch.map { it.id })
+                    for (card in batch) {
+                        val result = response[card.id] ?: continue
+                        updated[card.id] = detail(card, result)
+                    }
+                }
+            } catch (error: Safeguards.ApiError) {
+                if (error !is Safeguards.UpstreamResponseError) break
+            } catch (_: IOException) {
+                currentCoroutineContext().ensureActive()
+            }
+        }
+        return updated
+    }
+
+    private fun detail(card: DramaCard, result: Map<String, Any>): DramaDetail {
         val meta = Json.optObj(result["meta"]) ?: emptyMap<String, Any>()
         val episodes = Json.optArr(result["episodes"]).mapNotNull { raw ->
             val item = Json.optObj(raw) ?: return@mapNotNull null
@@ -212,7 +243,7 @@ class DramaRepository {
                 intro = Json.optStr(item["intro"], "").ifBlank { Json.optStr(item["简介"], "") }.replace(Regex("<[^>]+>"), "").trim(),
             )
         }
-        DramaDetail(
+        return DramaDetail(
             id = card.id,
             title = Json.optStr(meta["title"], card.title),
             cover = Json.optStr(meta["cover"], card.cover),
@@ -222,6 +253,12 @@ class DramaRepository {
             heatText = Json.optStr(meta["heat_text"], "").trim(),
             hotScore = Json.optLong(meta["hot_score"], 0),
             favorites = Json.optLong(meta["followed_cnt"], 0),
+            serializing = when (meta["status"]) {
+                "连载中" -> true
+                "完结" -> false
+                else -> null
+            },
+            updateFrequency = Json.optStr(meta["update_frequency"], ""),
         )
     }
 
@@ -297,16 +334,19 @@ class DramaRepository {
         }
     }
 
-    /** Warm only a bounded prefix; no player/decoder and no whole-episode speculative download. */
-    suspend fun warmNext(video: PreparedVideo, onReader: (ProgressiveMedia.Reader?) -> Unit = {}) {
+    suspend fun warmNext(video: PreparedVideo, onReader: (ProgressiveMedia.Reader?) -> Unit = {}) =
+        warmRecommendation(video, 0L, onReader)
+
+    /** Read a bounded range starting at the sync sample for the saved position, or at the start for a new episode. */
+    internal suspend fun warmRecommendation(video: PreparedVideo, positionMs: Long, onReader: (ProgressiveMedia.Reader?) -> Unit) {
         val session = video.session ?: return
         runInterruptible(Dispatchers.IO) {
             session.newReader().use { reader ->
                 onReader(reader)
                 try {
                     val buffer = ByteArray(64 * 1024)
-                    val limit = minOf(session.length(), 512L * 1024)
-                    var position = 0L
+                    var position = previewWarmOffset(session, positionMs)
+                    val limit = minOf(session.length(), position + 512L * 1024)
                     while (position < limit && !Thread.currentThread().isInterrupted) {
                         val count = reader.read(position, buffer, 0, minOf(buffer.size.toLong(), limit - position).toInt())
                         if (count <= 0) break
