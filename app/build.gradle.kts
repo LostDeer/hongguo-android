@@ -38,6 +38,13 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 
+// 仅在本机提供签名配置时为 Release 包签名。
+val authenticationFile = rootProject.file("authentication.gradle")
+if (authenticationFile.isFile) {
+    apply(from = authenticationFile)
+    android.buildTypes.getByName("release").signingConfig = android.signingConfigs.getByName("release")
+}
+
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation(platform("androidx.compose:compose-bom:2025.08.00"))
