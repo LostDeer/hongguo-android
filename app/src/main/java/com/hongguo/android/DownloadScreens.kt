@@ -88,6 +88,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private val DownloadQualityOptions = listOf("", "1080p", "720p", "480p")
+private val LockedDownloadStates = setOf(DownloadState.QUEUED, DownloadState.DOWNLOADING, DownloadState.COMPLETED)
+
+internal fun selectableDownloadEpisodes(
+    episodes: List<Episode>,
+    existingByEpisode: Map<String, OfflineDownload>,
+    startIndex: Int = 0,
+): List<Episode> {
+    // 当前集下标对应完整剧集列表，先定位再跳过已缓存和排队中的剧集。
+    val start = startIndex.coerceIn(0, episodes.lastIndex.coerceAtLeast(0))
+    return episodes.subList(start, episodes.size).filter { existingByEpisode[it.id]?.state !in LockedDownloadStates }
+}
 
 private fun downloadQualityLabel(quality: String): String = when (quality.trim().lowercase(Locale.ROOT)) {
     "1080p" -> "1080P"
@@ -117,9 +128,11 @@ internal fun DownloadEpisodePicker(
         downloads.filter { it.series.id == detail.id && it.format == settings.format }
             .associateBy { it.episode.id }
     }
-    val lockedStates = remember { setOf(DownloadState.QUEUED, DownloadState.DOWNLOADING, DownloadState.COMPLETED) }
     val selectableEpisodes = remember(detail.episodes, existingByEpisode) {
-        detail.episodes.filter { existingByEpisode[it.id]?.state !in lockedStates }
+        selectableDownloadEpisodes(detail.episodes, existingByEpisode)
+    }
+    val remainingEpisodes = remember(detail.episodes, currentEpisodeIndex, existingByEpisode) {
+        selectableDownloadEpisodes(detail.episodes, existingByEpisode, currentEpisodeIndex)
     }
 
     var chosenQuality by rememberSaveable(detail.id) {
@@ -282,19 +295,24 @@ internal fun DownloadEpisodePicker(
                     }
                 }
                 if (selectableEpisodes.isNotEmpty()) {
-                    val nextBatch = remember(detail.episodes, currentEpisodeIndex, existingByEpisode) {
-                        val start = currentEpisodeIndex.coerceIn(0, (detail.episodes.size - 1).coerceAtLeast(0))
-                        detail.episodes.drop(start)
-                            .filter { existingByEpisode[it.id]?.state !in lockedStates }
-                            .take(10)
-                    }
-                    if (nextBatch.isNotEmpty() && selectableEpisodes.size > 10) {
+                    if (remainingEpisodes.size > 10) {
                         TextButton(
                             enabled = !busy,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier.height(32.dp).testTag("download_select_next10"),
-                            onClick = { selectedIds = (selectedIds + nextBatch.map(Episode::id)).distinct() },
+                            onClick = { selectedIds = (selectedIds + remainingEpisodes.take(10).map(Episode::id)).distinct() },
                         ) { Text("后10集", color = AccentInk, fontSize = 12.sp) }
+                    }
+                    if (remainingEpisodes.isNotEmpty()) {
+                        TextButton(
+                            enabled = !busy,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp).testTag("download_select_remaining"),
+                            onClick = {
+                                selectedIds = remainingEpisodes.map(Episode::id)
+                                activeRange = ranges.indexOfFirst { remainingEpisodes.first() in it }
+                            },
+                        ) { Text("后${remainingEpisodes.size}集", color = AccentInk, fontSize = 12.sp) }
                     }
                     val allSelected = selection.size == selectableEpisodes.size
                     TextButton(
@@ -320,7 +338,7 @@ internal fun DownloadEpisodePicker(
             ) {
                 gridItems(displayedEpisodes, key = Episode::id) { episode ->
                     val task = existingByEpisode[episode.id]
-                    val locked = task != null && task.state in lockedStates
+                    val locked = task?.state in LockedDownloadStates
                     val selected = !locked && episode.id in selectedIds
                     val shape = RoundedCornerShape(10.dp)
                     val bg = when {

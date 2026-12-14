@@ -7,6 +7,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineDownloadRulesTest {
+    @Test fun remainingDownloadsIncludeCurrentEpisodeAcrossRangesAndSkipExistingTasks() {
+        val episodes = (1..65).map { Episode("e$it", it, "第${it}集") }
+        val detail = DramaDetail("1", "短剧测试", "", "", episodes)
+        fun task(number: Int, state: DownloadState) = OfflineDownload(
+            id = "task$number", series = detail, episode = episodes[number - 1],
+            state = state, fileName = "$number.mp4", format = DownloadFormat.MP4,
+        )
+        val existing = listOf(
+            task(1, DownloadState.COMPLETED),
+            task(31, DownloadState.QUEUED),
+            task(42, DownloadState.DOWNLOADING),
+            task(51, DownloadState.PAUSED),
+            task(60, DownloadState.COMPLETED),
+            task(61, DownloadState.FAILED),
+        ).associateBy { it.episode.id }
+
+        val remaining = selectableDownloadEpisodes(episodes, existing, startIndex = 29)
+
+        assertEquals((30..65).toList() - listOf(31, 42, 60), remaining.map { it.index })
+        assertEquals(32, selectableDownloadEpisodes(episodes, existing, startIndex = 30).first().index)
+    }
+
+    @Test fun remainingDownloadsHandleLastEpisodeAndEmptyList() {
+        val episodes = listOf(Episode("e1", 1, ""), Episode("e2", 2, ""))
+        assertEquals(episodes.takeLast(1), selectableDownloadEpisodes(episodes, emptyMap(), startIndex = 1))
+        assertTrue(selectableDownloadEpisodes(emptyList(), emptyMap()).isEmpty())
+    }
+
     @Test fun episodeFileNamePadsDigitsAndAvoidsUuidNoise() {
         assertEquals("第01集.mp4", OfflineDownloadManager.episodeFileName(1, 60, DownloadFormat.MP4))
         assertEquals("第60集.mp4", OfflineDownloadManager.episodeFileName(60, 60, DownloadFormat.MP4))
