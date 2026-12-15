@@ -72,28 +72,29 @@ class PlayerGesturesTest {
         assertFalse(landscapeGestureMayStart(500f, 200f, 1000f, 0f, 40f, 40f, 60f, 40f))
     }
 
-    @Test fun landscapeGestureResolutionRespectsThirdsAndCustomization() {
+    @Test fun landscapeVerticalGesturesSplitAt15And85Percent() {
         val defaults = PlayerGestureSettings()
         assertEquals(
             LandscapeGestureKind.BRIGHTNESS,
-            resolveLandscapeGestureKind(299f, 900f, 10f, -60f, defaults),
+            resolveLandscapeGestureKind(134f, 900f, 10f, -60f, defaults),
         )
-        assertEquals(
-            LandscapeGestureKind.SWITCH_EPISODE,
-            resolveLandscapeGestureKind(300f, 900f, 10f, -60f, defaults),
-        )
-        assertEquals(
-            LandscapeGestureKind.SWITCH_EPISODE,
-            resolveLandscapeGestureKind(599f, 900f, 10f, -60f, defaults),
-        )
+        for (start in listOf(135f, 225f, 450f, 675f, 764f)) {
+            assertEquals(
+                LandscapeGestureKind.SWITCH_EPISODE,
+                resolveLandscapeGestureKind(start, 900f, 10f, -60f, defaults),
+            )
+        }
         assertEquals(
             LandscapeGestureKind.VOLUME,
-            resolveLandscapeGestureKind(600f, 900f, 10f, -60f, defaults),
+            resolveLandscapeGestureKind(765f, 900f, 10f, -60f, defaults),
         )
         for (start in listOf(100f, 450f, 800f)) {
             assertEquals(LandscapeGestureKind.HORIZONTAL_SEEK, resolveLandscapeGestureKind(start, 900f, 80f, 12f, defaults))
         }
+    }
 
+    @Test fun landscapeGestureRegionsRespectCustomActions() {
+        val defaults = PlayerGestureSettings()
         val swapped = PlayerGestureSettings(
             leftVertical = LandscapeVerticalGesture.VOLUME,
             rightVertical = LandscapeVerticalGesture.BRIGHTNESS,
@@ -101,19 +102,19 @@ class PlayerGesturesTest {
         )
         assertEquals(
             LandscapeGestureKind.VOLUME,
-            resolveLandscapeGestureKind(250f, 1000f, 0f, 50f, swapped),
+            resolveLandscapeGestureKind(100f, 1000f, 0f, 50f, swapped),
         )
         assertEquals(
             LandscapeGestureKind.BRIGHTNESS,
-            resolveLandscapeGestureKind(750f, 1000f, 0f, -50f, swapped),
+            resolveLandscapeGestureKind(900f, 1000f, 0f, -50f, swapped),
         )
         assertNull(resolveLandscapeGestureKind(500f, 1000f, 90f, 10f, swapped))
 
         val leftDisabled = defaults.copy(leftVertical = LandscapeVerticalGesture.NONE)
-        assertNull(resolveLandscapeGestureKind(200f, 1000f, 4f, -50f, leftDisabled))
+        assertNull(resolveLandscapeGestureKind(100f, 1000f, 4f, -50f, leftDisabled))
         assertEquals(
             LandscapeGestureKind.VOLUME,
-            resolveLandscapeGestureKind(800f, 1000f, 4f, -50f, leftDisabled),
+            resolveLandscapeGestureKind(900f, 1000f, 4f, -50f, leftDisabled),
         )
         val middleDisabled = defaults.copy(middleVertical = LandscapeVerticalGesture.NONE)
         assertNull(resolveLandscapeGestureKind(500f, 1000f, 4f, -50f, middleDisabled))
@@ -125,11 +126,11 @@ class PlayerGesturesTest {
         assertEquals(LandscapeVerticalGesture.SWITCH_EPISODE, action)
         val left = PlayerGestureSettings(leftVertical = action, rightVertical = LandscapeVerticalGesture.VOLUME)
         val right = PlayerGestureSettings(leftVertical = LandscapeVerticalGesture.BRIGHTNESS, rightVertical = action)
-        assertEquals(LandscapeGestureKind.SWITCH_EPISODE, resolveLandscapeGestureKind(250f, 1000f, 5f, -60f, left))
-        assertEquals(LandscapeGestureKind.VOLUME, resolveLandscapeGestureKind(750f, 1000f, 5f, -60f, left))
-        assertEquals(LandscapeGestureKind.SWITCH_EPISODE, resolveLandscapeGestureKind(750f, 1000f, 5f, 60f, right))
-        assertEquals(LandscapeGestureKind.BRIGHTNESS, resolveLandscapeGestureKind(250f, 1000f, 5f, 60f, right))
-        assertEquals(LandscapeGestureKind.HORIZONTAL_SEEK, resolveLandscapeGestureKind(750f, 1000f, 60f, 5f, right))
+        assertEquals(LandscapeGestureKind.SWITCH_EPISODE, resolveLandscapeGestureKind(100f, 1000f, 5f, -60f, left))
+        assertEquals(LandscapeGestureKind.VOLUME, resolveLandscapeGestureKind(900f, 1000f, 5f, -60f, left))
+        assertEquals(LandscapeGestureKind.SWITCH_EPISODE, resolveLandscapeGestureKind(900f, 1000f, 5f, 60f, right))
+        assertEquals(LandscapeGestureKind.BRIGHTNESS, resolveLandscapeGestureKind(100f, 1000f, 5f, 60f, right))
+        assertEquals(LandscapeGestureKind.HORIZONTAL_SEEK, resolveLandscapeGestureKind(900f, 1000f, 60f, 5f, right))
     }
 
     @Test fun episodeSwipeUsesProjectedDistanceAndChangesAtMostOneEpisode() {

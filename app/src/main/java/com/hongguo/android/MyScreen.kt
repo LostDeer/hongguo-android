@@ -1275,6 +1275,7 @@ private fun LandscapeGestureDiagram(settings: PlayerGestureSettings, modifier: M
         regions.forEachIndexed { index, (position, tag, action) ->
             if (index > 0) VerticalDivider(modifier = Modifier.fillMaxHeight(), color = Line)
             val center = index == 1
+            val weight = if (center) 1f - 2f * LandscapeGestureSideFraction else LandscapeGestureSideFraction
             val icon = when (action) {
                 LandscapeVerticalGesture.BRIGHTNESS -> AppIcons.Brightness
                 LandscapeVerticalGesture.SWITCH_EPISODE -> AppIcons.SwapVert
@@ -1282,15 +1283,20 @@ private fun LandscapeGestureDiagram(settings: PlayerGestureSettings, modifier: M
                 LandscapeVerticalGesture.NONE -> AppIcons.Remove
             }
             Column(
-                Modifier.weight(1f).fillMaxHeight().background(if (center) SoftOrange else Canvas)
-                    .padding(horizontal = 4.dp).testTag("settings_gesture_diagram_$tag")
+                Modifier.weight(weight).fillMaxHeight().background(if (center) SoftOrange else Canvas)
+                    .padding(horizontal = 2.dp).testTag("settings_gesture_diagram_$tag")
                     .semantics(mergeDescendants = true) {},
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
             ) {
                 Text(position, color = Muted, fontSize = 11.sp)
                 Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp), tint = if (center) AccentInk else Ink)
-                Text(action.label, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                Text(
+                    action.label,
+                    modifier = if (center) Modifier else Modifier.widthIn(max = with(LocalDensity.current) { 30.sp.toDp() }),
+                    color = Ink, fontSize = 13.sp, lineHeight = 17.sp,
+                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                )
             }
         }
     }

@@ -174,10 +174,9 @@ internal fun landscapeGestureMayStart(
     downX >= leftEdge && downX <= width - rightEdge &&
     downY >= topEdge && downY <= height - bottomEdge
 
-/**
- * Chooses the action from the dominant axis and the third of the screen where the drag started.
- * Horizontal drags use their own setting across all three regions.
- */
+internal const val LandscapeGestureSideFraction = 0.15f
+
+/** 纵向手势按起点分区，横向手势在三个区域共用同一设置。 */
 internal fun resolveLandscapeGestureKind(
     downX: Float,
     width: Float,
@@ -187,10 +186,10 @@ internal fun resolveLandscapeGestureKind(
 ): LandscapeGestureKind? {
     if (width <= 0f) return null
     return if (abs(dy) >= abs(dx)) {
-        val third = width / 3f
+        val sideWidth = width * LandscapeGestureSideFraction
         val action = when {
-            downX < third -> settings.leftVertical
-            downX < third * 2f -> settings.middleVertical
+            downX < sideWidth -> settings.leftVertical
+            downX < width - sideWidth -> settings.middleVertical
             else -> settings.rightVertical
         }
         when (action) {
