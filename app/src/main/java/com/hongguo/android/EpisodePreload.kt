@@ -1,5 +1,7 @@
 package com.hongguo.android
 
+import com.hongguo.account.protocol.RelatedWork
+import com.hongguo.account.protocol.RelatedWorks
 import com.hongguo.api.service.ProgressiveMedia
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -10,6 +12,65 @@ import kotlinx.coroutines.launch
 internal fun HongguoUiState.canPreloadNext(playerForeground: Boolean): Boolean =
     playerOpen && (playerForeground || backgroundPlayback) && autoPlayNext && preloadNext &&
         !sleepTimer.blocksAutoAdvance && playbackError == null
+
+internal fun DramaDetail.withNextSeasonId(works: List<RelatedWork>): DramaDetail {
+    val next = RelatedWorks.nextSeason(works, title) ?: return this
+    if (next.series.id == id || works.any { it.seasonNumber == next.seasonNumber && it.series.id != next.series.id }) return this
+    return copy(nextSeasonId = next.series.id)
+}
+
+/** 不同下载批次的目录可能不同，使用包含所选集的最新目录。 */
+internal fun OfflineDownload.playbackDetail(downloads: List<OfflineDownload>): DramaDetail {
+    val latest = downloads.lastOrNull { record ->
+        record.series.id == series.id && record.series.episodes.any { it.id == episode.id }
+    }?.series ?: series
+    if (latest.nextSeasonId != null) return latest
+    val successor = downloads.lastOrNull { it.series.id == series.id && it.series.nextSeasonId != null }
+    return if (successor == null) latest else latest.copy(nextSeasonId = successor.series.nextSeasonId)
+}
+
+internal data class EpisodePlaybackTarget(val detail: DramaDetail, val position: Int) {
+    val episode: Episode get() = detail.episodes[position]
+}
+
+internal fun HongguoUiState.nextPlaybackTarget(downloads: List<OfflineDownload>): EpisodePlaybackTarget? {
+    val series = detail ?: return null
+    nextEpisodePosition(downloads)?.let { return EpisodePlaybackTarget(series, it) }
+    return nextDownloadedSeason(downloads)
+}
+
+internal fun HongguoUiState.queuedPlaybackTarget(downloads: List<OfflineDownload>): EpisodePlaybackTarget? {
+    val series = detail ?: return null
+    val queued = queuedNextVideo ?: return null
+    queuedEpisodePosition()?.let { return EpisodePlaybackTarget(series, it) }
+    return nextDownloadedSeason(downloads, queued)
+}
+
+private fun HongguoUiState.nextDownloadedSeason(
+    downloads: List<OfflineDownload>,
+    queued: PreparedVideo? = null,
+): EpisodePlaybackTarget? {
+    val current = detail ?: return null
+    if (!offlinePlayback || current.serializing == true || current.episodes.isEmpty() ||
+        episodePosition != current.episodes.lastIndex) return null
+    val firstEpisodes = downloads.asSequence().filter {
+        it.series.id != current.id && it.episode.index == 1 && it.state == DownloadState.COMPLETED &&
+            !it.path.isNullOrBlank() && it.series.episodes.firstOrNull()?.id == it.episode.id
+    }
+    val first = when {
+        // 播放器已自动切换，按入队时验证并保护的文件接管，不重新猜测目标。
+        queued != null -> firstEpisodes.firstOrNull { it.id == queued.downloadId && it.episode.id == queued.episodeId }
+        current.nextSeasonId != null -> firstEpisodes.firstOrNull { it.series.id == current.nextSeasonId }
+        else -> {
+            val (name, season) = RelatedWorks.seasonTitle(current.title) ?: return null
+            val expected = name to season + 1
+            firstEpisodes.distinctBy { it.series.id }.filter { RelatedWorks.seasonTitle(it.series.title) == expected }.singleOrNull()
+        }
+    } ?: return null
+    val next = first.playbackDetail(downloads)
+    if (next.episodes.firstOrNull()?.id != first.episode.id) return null
+    return EpisodePlaybackTarget(next, 0)
+}
 
 /** 预加载和播完后的回退共用选集规则，下载顺序不影响剧集顺序。 */
 internal fun HongguoUiState.nextEpisodePosition(downloads: List<OfflineDownload>): Int? {

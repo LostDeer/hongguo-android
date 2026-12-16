@@ -47,7 +47,7 @@ class OfflineDownloadManagerTest {
             manager.retry(downloading.id)
             await(manager, first, DownloadState.COMPLETED)
             val third = Episode("1003", 3, "第三集")
-            val updated = detail.copy(episodes = detail.episodes + third)
+            val updated = detail.copy(episodes = detail.episodes + third, nextSeasonId = "2000", serializing = false)
             assertEquals(1, manager.enqueue(updated, listOf(third), ""))
             await(manager, third, DownloadState.COMPLETED)
             manager.setFormat(DownloadFormat.THREE_GP)
@@ -63,6 +63,8 @@ class OfflineDownloadManagerTest {
             assertFalse("Old saved files must keep their application-specific location", restoredFirst.sharedDownloads)
             assertEquals("720p", restoredFirst.quality)
             assertEquals(updated.episodes, restoredFirst.series.episodes)
+            assertEquals(updated.nextSeasonId, restoredFirst.series.nextSeasonId)
+            assertEquals(updated.serializing, restoredFirst.series.serializing)
 
             assertTrue(manager.setPlaybackInUse(restoredFirst.id, restored.id))
             manager.deleteMany(listOf(restoredFirst.id, restored.id))

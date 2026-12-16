@@ -3,6 +3,7 @@
 package com.hongguo.account.protocol
 
 import java.io.InterruptedIOException
+import java.text.Normalizer
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -70,6 +71,18 @@ object RelatedWorks {
         SEASON_DIGITS.find(text)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
         val cn = SEASON_CHINESE.find(text)?.groupValues?.get(1) ?: return 0
         return parseChineseNumber(cn)
+    }
+
+    /** 旧下载记录只有标题。仅去掉明确的季数标记，其余剧名须完全一致。 */
+    internal fun seasonTitle(title: String): Pair<String, Int>? {
+        val text = Normalizer.normalize(title, Normalizer.Form.NFKC).filterNot { it.isWhitespace() }
+        if (text.isEmpty()) return null
+        val marker = SEASON_DIGITS.find(text) ?: SEASON_CHINESE.find(text) ?: return text to 1
+        val number = parseSeasonNumber(marker.value)
+        val name = text.removeRange(marker.range).removeSuffix("()").removeSuffix("【】").removeSuffix("[]")
+            .trimEnd('·', '-')
+        if (number <= 0 || name.isEmpty() || parseSeasonNumber(name) > 0) return null
+        return name to number
     }
 
     private fun parseChineseNumber(text: String): Int {

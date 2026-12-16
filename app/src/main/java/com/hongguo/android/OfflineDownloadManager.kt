@@ -1150,7 +1150,7 @@ internal class OfflineDownloadManager internal constructor(
  * Deduplicates series metadata by series ID so index.json stays compact even when dozens of episodes
  * are added over time with slightly changing comment counts or newly released episodes.
  */
-private object DownloadIndex {
+internal object DownloadIndex {
     fun encode(rows: List<OfflineDownload>, settings: DownloadSettings): JSONObject {
         val mergedBySeriesId = linkedMapOf<String, DramaDetail>()
         for (row in rows) {
@@ -1165,6 +1165,8 @@ private object DownloadIndex {
                 mergedBySeriesId[row.series.id] = row.series.copy(
                     cover = row.series.cover.ifBlank { existing.cover },
                     summary = row.series.summary.ifBlank { existing.summary },
+                    nextSeasonId = row.series.nextSeasonId ?: existing.nextSeasonId,
+                    serializing = row.series.serializing ?: existing.serializing,
                     episodes = mergedEpisodes.values.sortedBy { it.index },
                 )
             }
@@ -1252,6 +1254,8 @@ private object DownloadIndex {
         put("title", title)
         put("cover", cover)
         put("summary", summary)
+        put("nextSeasonId", nextSeasonId)
+        put("serializing", serializing)
         put("episodes", JSONArray().apply {
             episodes.forEach { episode -> put(JSONObject().apply {
                 put("id", episode.id)
@@ -1268,7 +1272,8 @@ private object DownloadIndex {
             val row = rows.getJSONObject(i)
             Episode(row.getString("id"), row.getInt("index"), row.getString("title"), row.optLong("comments"))
         }
-        return DramaDetail(getString("id"), getString("title"), getString("cover"), getString("summary"), episodes)
+        return DramaDetail(getString("id"), getString("title"), getString("cover"), getString("summary"), episodes,
+            nextSeasonId = optional("nextSeasonId"), serializing = opt("serializing") as? Boolean)
     }
 
     private fun JSONObject.optional(key: String) = if (isNull(key)) null else getString(key)

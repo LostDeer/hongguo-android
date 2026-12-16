@@ -82,6 +82,8 @@ data class DramaDetail(
     /** True for a running series, false for a completed series, null when unspecified. */
     val serializing: Boolean? = null,
     val updateFrequency: String = "",
+    /** 下载时从相关作品中确认的下一季，旧下载记录可能没有。 */
+    val nextSeasonId: String? = null,
 )
 
 data class DramaPage(

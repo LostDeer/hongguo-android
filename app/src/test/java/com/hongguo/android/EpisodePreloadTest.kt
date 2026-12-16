@@ -1,5 +1,7 @@
 package com.hongguo.android
 
+import com.hongguo.account.protocol.RelatedWork
+import com.hongguo.account.protocol.Series
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -9,6 +11,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -31,6 +34,81 @@ class EpisodePreloadTest {
 
     private fun download(number: Int, state: DownloadState = DownloadState.COMPLETED) =
         OfflineDownload("task$number", series, episodes[number - 1], state, fileName = "$number.mp4", format = DownloadFormat.MP4)
+
+    private val finale = offline.copy(episodePosition = episodes.lastIndex)
+    private val sequel = DramaDetail("s2", "离线连播第2季", "", "", (1..2).map { Episode("s2e$it", it, "第${it}集") })
+    private val premiere = download(1).copy(id = "next1", series = sequel, episode = sequel.episodes.first(), path = "next1.mp4")
+
+    @Test fun offlineSeasonAdvanceRequiresActualFinaleAndCompletedFirstEpisode() {
+        val records = listOf(premiere)
+        assertEquals(EpisodePlaybackTarget(sequel, 0), finale.nextPlaybackTarget(records))
+        assertEquals(EpisodePlaybackTarget(sequel, 0), finale.copy(preloadNext = false).nextPlaybackTarget(records))
+        assertNull(offline.nextPlaybackTarget(records))
+        assertEquals(EpisodePlaybackTarget(series, 3), offline.nextPlaybackTarget(records + download(4)))
+        assertNull(finale.copy(offlinePlayback = false).nextPlaybackTarget(records))
+        assertNull(finale.copy(detail = series.copy(serializing = true)).nextPlaybackTarget(records))
+        assertNull(finale.nextPlaybackTarget(listOf(premiere.copy(path = null))))
+        assertNull(finale.nextPlaybackTarget(listOf(premiere.copy(state = DownloadState.DOWNLOADING))))
+        assertNull(finale.nextPlaybackTarget(listOf(premiere.copy(state = DownloadState.FAILED))))
+        assertNull(finale.nextPlaybackTarget(listOf(premiere.copy(episode = sequel.episodes[1]))))
+    }
+
+    @Test fun legacyDownloadsRequireAnUnambiguousConsecutiveSeasonOfTheSameTitle() {
+        val current = finale.copy(detail = series.copy(title = "离线连播（第三十季）"))
+        val next = premiere.copy(series = sequel.copy(title = "离线连播 第 31 季"))
+        val unrelated = next.copy(series = sequel.copy(id = "other", title = "离线连播番外第31季"))
+        val skipped = next.copy(series = sequel.copy(id = "later", title = "离线连播第32季"))
+        assertNull(current.nextPlaybackTarget(listOf(unrelated, skipped)))
+        val duplicate = next.copy(id = "anotherFormat", format = DownloadFormat.THREE_GP)
+        assertEquals(next.series, current.nextPlaybackTarget(listOf(unrelated, skipped, next, duplicate))?.detail)
+        assertNull(current.nextPlaybackTarget(listOf(next, next.copy(series = next.series.copy(id = "ambiguous")))))
+        val part = premiere.copy(series = sequel.copy(title = "离线连播第二部"))
+        assertEquals(part.series, finale.nextPlaybackTarget(listOf(part))?.detail)
+    }
+
+    @Test fun storedSeasonIdOverridesSimilarTitlesAndSurvivesNewDownloadBatches() {
+        val work = RelatedWork(Series(sequel.id, "全新副标题"), "第2季", false, 2)
+        val saved = series.withNextSeasonId(listOf(work))
+        assertEquals(sequel.id, saved.nextSeasonId)
+        val current = finale.copy(detail = saved)
+        val lookalike = premiere.copy(series = sequel.copy(id = "other"))
+        val renamed = premiere.copy(series = sequel.copy(title = work.series.title))
+        assertNull(current.nextPlaybackTarget(listOf(lookalike)))
+        assertEquals(renamed.series, current.nextPlaybackTarget(listOf(lookalike, renamed))?.detail)
+        val firstBatch = download(1).copy(series = saved)
+        val laterBatch = download(4)
+        assertEquals(saved, laterBatch.playbackDetail(listOf(firstBatch, laterBatch)))
+        assertNull(series.withNextSeasonId(listOf(work, work.copy(series = Series("other", "同名")))).nextSeasonId)
+    }
+
+    @Test fun downloadIndexRestoresSeasonLinksAndStillReadsOlderDownloads() {
+        val linked = series.copy(nextSeasonId = sequel.id, serializing = false)
+        val rows = listOf(download(1).copy(series = linked), download(4), premiere)
+        val index = JSONObject(DownloadIndex.encode(rows, DownloadSettings()).toString())
+        val restored = DownloadIndex.downloads(index)
+        assertEquals(linked, restored[1].series)
+        assertEquals(sequel, finale.copy(detail = restored[1].series).nextPlaybackTarget(restored)?.detail)
+
+        val oldSeries = index.getJSONArray("series").getJSONObject(0)
+        oldSeries.remove("nextSeasonId")
+        oldSeries.remove("serializing")
+        val legacy = DownloadIndex.downloads(index)
+        assertEquals(series, legacy[1].series)
+        assertEquals(sequel, finale.copy(detail = legacy[1].series).nextPlaybackTarget(legacy)?.detail)
+    }
+
+    @Test fun automaticSeasonTransitionFollowsTheQueuedFileAndUsesTheLatestEpisodeList() {
+        val queued = PreparedVideo(premiere.episode.id, "next1.mp4", downloadId = premiere.id)
+        val current = finale.copy(queuedNextVideo = queued)
+        val early = premiere.copy(series = sequel.copy(episodes = sequel.episodes.take(1)))
+        val second = premiere.copy(id = "next2", episode = sequel.episodes[1])
+        val records = listOf(early, second, premiere.copy(id = "other", series = sequel.copy(id = "other")))
+        assertEquals(EpisodePlaybackTarget(sequel, 0), current.queuedPlaybackTarget(records))
+        assertNull(current.queuedPlaybackTarget(listOf(second)))
+        assertNull(current.copy(queuedNextVideo = queued.copy(downloadId = null)).queuedPlaybackTarget(records))
+        assertNull(current.copy(queuedNextVideo = queued.copy(episodeId = "wrong")).queuedPlaybackTarget(records))
+        assertNull(current.copy(offlinePlayback = false).queuedPlaybackTarget(records))
+    }
 
     @Test fun offlinePreloadRespectsPlaybackSettingsAndLifecycle() {
         assertTrue(offline.canPreloadNext(true))

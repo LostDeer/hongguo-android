@@ -30,13 +30,18 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OfflineDownloadPlaybackTest {
-    @Test fun offlineAutoAdvanceQueuesAndPlaysDownloadedEpisodesAcrossAGap() {
+    @Test fun offlineAutoAdvanceQueuesAndPlaysDownloadedEpisodesAcrossAGapAndSeasonBoundary() {
         val id = System.nanoTime().toULong().toString()
         val episodes = (1..4).map { Episode("$id$it", it, "第${it}集") }
         val detail = DramaDetail(id, "离线连播$id", "", "", episodes)
         val selected = listOf(episodes[0], episodes[2], episodes[3])
+        val nextId = "${id}9"
+        val nextSeason = DramaDetail(nextId, "${detail.title}第2季", "", "",
+            (1..2).map { Episode("$nextId$it", it, "第${it}集") })
+        val playlist = selected + nextSeason.episodes
+        val seriesIds = setOf(id, nextId)
         val cache = File(requireNotNull(Config.str("runtime.data_dir", null)), "stream-cache").apply { mkdirs() }
-        val sources = selected.map { File(cache, "${it.id}_best.resolution.play.mp4") }
+        val sources = playlist.map { File(cache, "${it.id}_best.resolution.play.mp4") }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var model: HongguoViewModel
             scenario.onActivity { model = ViewModelProvider(it)[HongguoViewModel::class.java] }
@@ -50,20 +55,23 @@ class OfflineDownloadPlaybackTest {
                 runBlocking {
                     manager.setFormat(DownloadFormat.MP4)
                     assertEquals(3, manager.enqueue(detail, selected, ""))
+                    assertEquals(2, manager.enqueue(nextSeason, nextSeason.episodes, ""))
                 }
-                await("等待三集下载完成") {
-                    manager.downloads.value.count { it.series.id == id && it.state == DownloadState.COMPLETED } == 3
+                await("等待两季下载完成") {
+                    manager.downloads.value.count { it.series.id in seriesIds && it.state == DownloadState.COMPLETED } == playlist.size
                 }
-                val records = manager.downloads.value.filter { it.series.id == id }.associateBy { it.episode.index }
+                val records = manager.downloads.value.filter { it.series.id in seriesIds }.associateBy { it.episode.id }
                 scenario.onActivity {
                     model.setPreloadNext(true)
                     model.setAutoPlayNext(true)
                     model.openDownloadManager()
-                    model.playDownload(records.getValue(1))
+                    model.playDownload(records.getValue(playlist.first().id))
                 }
-                for (number in listOf(3, 4)) {
-                    val target = records.getValue(number)
-                    await("第 ${number} 集应提前入队") { model.state.value.queuedNextVideo?.downloadId == target.id }
+                for (episode in playlist.drop(1)) {
+                    val target = records.getValue(episode.id)
+                    await("${target.series.title} 第 ${episode.index} 集应提前入队") {
+                        model.state.value.queuedNextVideo?.downloadId == target.id
+                    }
                     val queued = requireNotNull(model.state.value.queuedNextVideo)
                     assertEquals(target.path, queued.path)
                     var automaticId: String? = null
@@ -96,10 +104,18 @@ class OfflineDownloadPlaybackTest {
                         }
                         playing && model.state.value.video?.requestId == queued.requestId
                     }
-                    scenario.onActivity { player.removeListener(listener) }
+                    scenario.onActivity { activity ->
+                        player.removeListener(listener)
+                        val attached = activity.window.decorView.allViews.filterIsInstance<PlayerView>()
+                            .mapNotNull { it.player }.singleOrNull()
+                        assertTrue("跨季应复用同一个播放器", attached === player)
+                    }
                     val state = model.state.value
                     assertTrue(state.offlinePlayback && state.firstFrameRendered && state.lastTransitionAutomatic)
-                    assertEquals(number - 1, state.episodePosition)
+                    assertEquals(target.series.id, state.detail?.id)
+                    assertEquals(target.series.id, state.selectedCard?.id)
+                    assertEquals(episode.index - 1, state.episodePosition)
+                    assertEquals(0L, state.resumePositionMs)
                     assertEquals(target.id, state.activeDownloadId)
                     assertNull(state.playbackError)
                 }
@@ -110,8 +126,8 @@ class OfflineDownloadPlaybackTest {
                     model.setPreloadNext(settings.preloadNext)
                     model.setAutoPlayNext(settings.autoPlayNext)
                 }
-                manager.deleteSeries(id)
-                await("清理下载测试文件") { manager.downloads.value.none { it.series.id == id } }
+                seriesIds.forEach { manager.deleteSeries(it) }
+                await("清理下载测试文件") { manager.downloads.value.none { it.series.id in seriesIds } }
                 runBlocking { manager.setFormat(format) }
                 sources.forEach { it.delete() }
             }

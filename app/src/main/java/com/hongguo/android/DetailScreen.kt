@@ -516,7 +516,7 @@ private fun CinemaDetailContent(
         if (downloadPickerOpen && pageActive && detail.episodes.isNotEmpty()) {
             val downloadDetail = if (detail.cover == coverUrl) detail else detail.copy(cover = coverUrl)
             DownloadEpisodePicker(
-                detail = downloadDetail,
+                detail = downloadDetail.withNextSeasonId(state.related),
                 quality = state.playbackQuality,
                 manager = model.downloadManager,
                 currentEpisodeIndex = state.episodePosition.coerceAtLeast(0),

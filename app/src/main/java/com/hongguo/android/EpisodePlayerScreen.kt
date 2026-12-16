@@ -211,7 +211,8 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
         val original = activity.requestedOrientation
         onDispose { activity.requestedOrientation = original }
     }
-    key(detail.id, state.offlinePlayback) {
+    // 离线跨季继续使用原播放器和画面，避免释放刚刚自动切入的队列项。
+    key(if (state.offlinePlayback) null else detail.id) {
         EpisodePager(
             state = state,
             model = model,
@@ -314,7 +315,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                          onCommentsLogin: () -> Unit) {
     if (detail.episodes.isEmpty()) return
     val selected = state.episodePosition.coerceIn(detail.episodes.indices)
-    val pager = rememberPagerState(initialPage = selected, pageCount = { detail.episodes.size })
+    val pager = key(detail.id) { rememberPagerState(initialPage = selected, pageCount = { detail.episodes.size }) }
     val latestSelected = rememberUpdatedState(selected)
     val landscapeDragScope = rememberCoroutineScope()
     var landscapeDragJob by remember { mutableStateOf<Job?>(null) }
@@ -1511,7 +1512,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
 
     if (showDownloadPicker && active) {
         DownloadEpisodePicker(
-            detail = detail,
+            detail = detail.withNextSeasonId(state.related),
             quality = state.playbackQuality,
             manager = model.downloadManager,
             currentEpisodeIndex = selected,
