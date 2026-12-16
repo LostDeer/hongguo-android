@@ -58,7 +58,7 @@ class LandscapePlayerGesturesTest {
             }
         }
         compose.onNodeWithTag("landscape_gesture_layer").performTouchInput {
-            swipe(Offset(width * .10f, height * .65f), Offset(width * .10f, height * .35f), durationMillis = 200)
+            swipe(Offset(width * .18f, height * .65f), Offset(width * .18f, height * .35f), durationMillis = 200)
         }
         compose.runOnIdle {
             assertTrue(events.isNotEmpty())
@@ -71,7 +71,7 @@ class LandscapePlayerGesturesTest {
         }
         events.clear()
         compose.onNodeWithTag("landscape_gesture_layer").performTouchInput {
-            swipe(Offset(width * .90f, height * .35f), Offset(width * .90f, height * .65f), durationMillis = 200)
+            swipe(Offset(width * .82f, height * .35f), Offset(width * .82f, height * .65f), durationMillis = 200)
         }
         compose.runOnIdle {
             assertTrue(events.isNotEmpty())
