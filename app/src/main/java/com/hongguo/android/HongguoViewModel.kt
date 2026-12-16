@@ -149,7 +149,7 @@ data class HongguoUiState(
     val preparationDone: Long = 0,
     val preparationTotal: Long = 0,
     val video: PreparedVideo? = null,
-    /** Next sequential episode already resolved for seamless playback in the active ExoPlayer queue. */
+    /** 已加入连播队列的下一集，离线模式可以跳过未下载的集数。 */
     val queuedNextVideo: PreparedVideo? = null,
     val playbackError: String? = null,
     val playbackStatus: String = "",
@@ -276,6 +276,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private var resumePreparationOnForeground = false
     private var bufferReadyForPrefetch = false
     private var prefetchAttemptedFor = -1L
+    private var prefetchDownloads: List<OfflineDownload>? = null
     private var homeJob: Job? = null
     private var lastViewedHomeCardId: String? = null
     private var guessPager: GuessFeedPager? = null
@@ -929,11 +930,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         mutableState.update { it.copy(autoPlayNext = enabled) }
         if (!enabled) {
             nextSeasonPlayback.cancel()
-            val queued = state.value.queuedNextVideo
-            if (queued != null) {
-                mutableState.update { it.copy(queuedNextVideo = null) }
-                releaseVideo(queued)
-            }
+            discardPrefetch()
         } else if (state.value.preloadNext) {
             prefetchAttemptedFor = -1
             prefetchNext()
@@ -1680,12 +1677,13 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         val uploadOwner = accounts.ownerKey
         if (historyOwner != accounts.state.value.profile?.id) return
         nextSeasonPlayback.cancel()
+        val queued = current.queuedNextVideo?.takeIf { it.episodeId == episode.id }
         val local = run {
-            val preferredId = downloadId ?: if (current.offlinePlayback) current.activeDownloadId else null
+            val preferredId = downloadId ?: queued?.downloadId ?: if (current.offlinePlayback) current.activeDownloadId else null
             completedDownload(detail.id, episode.id, preferredId)?.takeIf { downloadManager.setPlaybackInUse(it.id) }
         }
         if (local == null) releaseDownload()
-        val reusedQueued = current.queuedNextVideo?.takeIf { it.episodeId == episode.id }
+        val reusedQueued = queued?.takeIf { it.downloadId == local?.id }
         val staleQueued = current.queuedNextVideo?.takeIf { it !== reusedQueued }
         if (reusedQueued != null) {
             nextPreload?.discard()
@@ -1704,6 +1702,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         resumePreparationOnForeground = false
         bufferReadyForPrefetch = false
         prefetchAttemptedFor = -1
+        prefetchDownloads = null
         val version = mediaVersion
         val requestId = reusedQueued?.requestId ?: nextRequestId()
         val readyVideo = when {
@@ -1734,7 +1733,10 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         mediaJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val prepared = if (current.offlinePlayback) {
-                    val video = local?.let { downloadManager.verifiedVideo(it) }
+                    val video = local?.let { record ->
+                        preload?.awaitVideo()?.takeIf { it.downloadId == record.id }
+                            ?: downloadManager.verifiedVideo(record)
+                    }
                     if (video == null && version == mediaVersion) {
                         releaseDownload()
                         mutableState.update { it.copy(preparing = false, playbackError = if (local == null)
@@ -1783,7 +1785,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun releaseDownload() {
-        if (state.value.activeDownloadId == null) return
+        prefetchDownloads = null
+        if (state.value.activeDownloadId == null && state.value.queuedNextVideo?.downloadId == null) return
         downloadManager.setPlaybackInUse(null)
         mutableState.update { it.copy(activeDownloadId = null) }
     }
@@ -1919,44 +1922,55 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         } else if (state.value.firstFrameRendered) prefetchNext()
     }
 
-    private fun canPreloadNext(current: HongguoUiState): Boolean =
-        current.playerOpen && !current.offlinePlayback && (playerForeground || current.backgroundPlayback) &&
-            current.autoPlayNext && current.preloadNext && !current.sleepTimer.blocksAutoAdvance && current.playbackError == null
-
     private fun prefetchNext() {
         val current = state.value
-        if (!canPreloadNext(current) || !bufferReadyForPrefetch || !current.firstFrameRendered) return
+        if (!current.canPreloadNext(playerForeground) || !bufferReadyForPrefetch || !current.firstFrameRendered) return
         val requestId = current.video?.requestId ?: return
         val detail = current.detail ?: return
-        val episode = detail.episodes.getOrNull(current.episodePosition + 1) ?: return
-        if (current.queuedNextVideo?.episodeId == episode.id || nextPreload?.episodeId == episode.id) return
-        if (prefetchAttemptedFor == requestId) return
+        // 缓冲回调会重复触发。仅当下载列表更新时重新检查是否有更近的已下载剧集。
+        val downloads = if (current.offlinePlayback) downloadManager.downloads.value else null
+        if (prefetchAttemptedFor == requestId && prefetchDownloads === downloads) return
         prefetchAttemptedFor = requestId
+        prefetchDownloads = downloads
+        val position = current.nextEpisodePosition(downloads.orEmpty())
+        if (position == null) {
+            if (current.queuedNextVideo != null || nextPreload != null) discardPrefetch()
+            return
+        }
+        val episode = detail.episodes[position]
+        if (current.queuedNextVideo?.episodeId == episode.id || nextPreload?.episodeId == episode.id) return
         discardPrefetch()
         val preload = EpisodePreload(episode.id, ::releaseVideo)
         nextPreload = preload
         preload.start(viewModelScope,
             prepare = {
-                val local = completedDownload(detail.id, episode.id)
-                local?.let { downloadManager.verifiedVideo(it) }
-                    ?: repository.prepare(episode, detail.id, allowFallback = false, quality = current.playbackQuality) { _, _, _ -> }
+                current.prepareNextVideo(completedDownload(detail.id, episode.id), downloadManager::verifiedVideo) {
+                    repository.prepare(episode, detail.id, allowFallback = false, quality = current.playbackQuality) { _, _, _ -> }
+                }
             },
             warm = repository::warmNext,
-            onReady = { prepared -> acceptPreloadedNext(requestId, episode.id, preload, prepared) })
+            onUnavailable = { if (nextPreload === preload) nextPreload = null },
+            onReady = { prepared -> acceptPreloadedNext(requestId, preload, prepared) })
     }
 
     private fun acceptPreloadedNext(
         forRequestId: Long,
-        episodeId: String,
         preload: EpisodePreload,
         prepared: PreparedVideo,
     ): Boolean {
         val current = state.value
-        if (nextPreload !== preload || !canPreloadNext(current)) return false
+        if (nextPreload !== preload || !current.canPreloadNext(playerForeground)) return false
         if (current.video?.requestId != forRequestId) return false
-        val expectedNext = current.detail?.episodes?.getOrNull(current.episodePosition + 1) ?: return false
-        if (expectedNext.id != episodeId) return false
         nextPreload = null
+        val position = current.nextEpisodePosition(downloadManager.downloads.value)
+        val expected = position?.let { current.detail?.episodes?.get(it) }
+        val downloadId = prepared.downloadId
+        if (expected?.id != prepared.episodeId || (current.offlinePlayback && downloadId == null) ||
+            (downloadId != null && !downloadManager.setPlaybackInUse(current.activeDownloadId, downloadId))) {
+            // 已接管但不再适合排队的结果不能交给后续手动选集复用。
+            releaseVideo(prepared)
+            return true
+        }
         val previousQueued = current.queuedNextVideo
         val queued = prepared.copy(requestId = nextRequestId())
         mutableState.update { it.copy(queuedNextVideo = queued) }
@@ -1977,14 +1991,16 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         val nextVideo = current.queuedNextVideo ?: return
         if (oldVideo.episodeId != oldEpisodeId || oldVideo.requestId != oldRequestId) return
         if (nextVideo.episodeId != nextEpisodeId || nextVideo.requestId != nextRequestId) return
-        val nextPosition = current.episodePosition + 1
-        val nextEpisode = detail.episodes.getOrNull(nextPosition) ?: return
-        if (nextEpisode.id != nextEpisodeId) return
+        val nextPosition = current.queuedEpisodePosition() ?: return
+        val nextEpisode = detail.episodes[nextPosition]
         val historyOwner = detailHistoryOwner
         if (historyOwner != accounts.state.value.profile?.id) return
         val uploadOwner = accounts.ownerKey
         if (historyOwner != accounts.state.value.profile?.id) return
 
+        if (nextVideo.downloadId != null || current.activeDownloadId != null) {
+            downloadManager.setPlaybackInUse(nextVideo.downloadId)
+        }
         savePosition(oldEpisodeId, oldDurationMs, oldRequestId, oldDurationMs, force = true, completed = true)
 
         ++mediaVersion
@@ -1994,12 +2010,13 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         resumePreparationOnForeground = false
         bufferReadyForPrefetch = false
         prefetchAttemptedFor = -1
+        prefetchDownloads = null
 
         val nextEntry = LibraryEntry(cardFor(detail), nextEpisode.id, nextEpisode.index)
         val store = library.forHistoryOwner(historyOwner)
         val now = System.currentTimeMillis()
         accountPlaybacks[nextRequestId] = AccountPlayback(
-            nextEntry, historyOwner, store, uploadOwner, rendered = true,
+            nextEntry, historyOwner, store, uploadOwner, offline = current.offlinePlayback, rendered = true,
             lastCheckpointAt = now, lastCloudReportAt = now,
         )
         while (accountPlaybacks.size > 16) accountPlaybacks.remove(accountPlaybacks.keys.first())
@@ -2013,6 +2030,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 episodePosition = nextPosition,
                 preparing = false,
                 video = nextVideo,
+                activeDownloadId = nextVideo.downloadId,
                 queuedNextVideo = null,
                 preparationStage = "",
                 preparationDone = 0,
@@ -2029,13 +2047,15 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         releaseVideo(oldVideo)
+        if (current.offlinePlayback && nextPosition > current.episodePosition + 1) {
+            showPlayerNotice("已跳过未下载剧集，继续播放第 ${nextEpisode.index} 集")
+        }
     }
 
     fun onQueuedNextFailed(requestId: Long) {
         val queued = state.value.queuedNextVideo ?: return
         if (queued.requestId != requestId) return
-        mutableState.update { it.copy(queuedNextVideo = null) }
-        releaseVideo(queued)
+        discardPrefetch()
     }
 
     private fun discardPrefetch() {
@@ -2043,6 +2063,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         nextPreload = null
         val queued = state.value.queuedNextVideo
         if (queued != null) {
+            if (queued.downloadId != null) downloadManager.setPlaybackInUse(state.value.activeDownloadId)
             mutableState.update { it.copy(queuedNextVideo = null) }
             releaseVideo(queued)
         }
@@ -2056,7 +2077,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         val current = state.value
         val detail = current.detail ?: return
         if (current.offlinePlayback) {
-            val target = nextDownloadedPosition(detail, current.episodePosition)
+            val target = current.nextEpisodePosition(downloadManager.downloads.value)
             if (target != null) {
                 if (target > current.episodePosition + 1) {
                     showPlayerNotice("已跳过未下载剧集，播放第 ${detail.episodes[target].index} 集")
@@ -2086,13 +2107,6 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         if (current.episodePosition > 0) playEpisode(current.episodePosition - 1)
-    }
-
-    private fun nextDownloadedPosition(detail: DramaDetail, fromPosition: Int): Int? {
-        for (i in (fromPosition + 1)..detail.episodes.lastIndex) {
-            if (completedDownload(detail.id, detail.episodes[i].id) != null) return i
-        }
-        return null
     }
 
     private fun previousDownloadedPosition(detail: DramaDetail, fromPosition: Int): Int? {
@@ -2167,7 +2181,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         }
         val detail = current.detail ?: return
         if (current.offlinePlayback) {
-            val target = nextDownloadedPosition(detail, current.episodePosition)
+            val target = current.nextEpisodePosition(downloadManager.downloads.value)
             when {
                 target == null -> showPlayerNotice("已播完所有已下载剧集")
                 current.autoPlayNext -> {

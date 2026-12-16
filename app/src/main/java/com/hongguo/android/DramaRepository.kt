@@ -96,6 +96,8 @@ data class PreparedVideo(
     val requestId: Long = 0,
     val session: ProgressiveMedia.Session? = null,
     val qualityLabel: String = "",
+    /** 下载文件的任务 ID，同一集可以有不同格式的文件。 */
+    val downloadId: String? = null,
 )
 
 /** UI uses the on-device Java core directly; no localhost service is involved. */

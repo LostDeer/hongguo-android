@@ -48,10 +48,15 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MediaSourceEventListener
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.hongguo.api.service.Stream
+import java.io.IOException
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -465,25 +470,37 @@ internal fun rememberVideoPlayback(
         model.savePosition(current.video.episodeId, pos, current.video.requestId, duration, force = true, completed = ended)
     }
 
+    fun clearQueuedSlot(active: ExoPlayer) {
+        val existing = slots.queued ?: return
+        slots.queued = null
+        if (active.mediaItemCount > 1) active.removeMediaItem(1)
+        releaseMediaSlot(existing)
+    }
+
     fun syncQueuedSlot(active: ExoPlayer, nextVideo: PreparedVideo?, allowAutoNext: Boolean) {
         val current = slots.current
         val desired = nextVideo?.takeIf { allowAutoNext && current != null && it.requestId != current.video.requestId }
-        val existing = slots.queued
-        if (desired == null) {
-            if (existing != null) {
-                if (active.mediaItemCount > 1) active.removeMediaItem(1)
-                slots.queued = null
-                releaseMediaSlot(existing)
-            }
+        if (slots.queued?.video?.requestId == desired?.requestId) return
+        clearQueuedSlot(active)
+        if (desired == null) return
+        val acquired = runCatching { acquireMediaSlot(context, desired) }.getOrNull()
+        if (acquired == null) {
+            model.onQueuedNextFailed(desired.requestId)
             return
         }
-        if (existing?.video?.requestId == desired.requestId) return
-        if (existing != null) {
-            if (active.mediaItemCount > 1) active.removeMediaItem(1)
-            slots.queued = null
-            releaseMediaSlot(existing)
+        if (desired.downloadId != null) {
+            // 文件通过校验后仍可能被外部移走。只撤掉失败的排队项，让当前集继续播放。
+            acquired.handle.mediaSource.addEventListener(mainHandler, object : MediaSourceEventListener {
+                override fun onLoadError(
+                    windowIndex: Int, mediaPeriodId: MediaSource.MediaPeriodId?, loadEventInfo: LoadEventInfo,
+                    mediaLoadData: MediaLoadData, error: IOException, wasCanceled: Boolean,
+                ) {
+                    if (!wasCanceled || !isCurrent(active) || slots.queued !== acquired || active.currentMediaItemIndex != 0) return
+                    clearQueuedSlot(active)
+                    model.onQueuedNextFailed(desired.requestId)
+                }
+            })
         }
-        val acquired = runCatching { acquireMediaSlot(context, desired) }.getOrNull() ?: return
         slots.queued = acquired
         active.addMediaSource(acquired.handle.mediaSource)
     }
@@ -665,9 +682,7 @@ internal fun rememberVideoPlayback(
                             queued.handle.failed && !current.handle.failed) {
                             val resumeAt = active.currentPosition.coerceAtLeast(0)
                             val keepPlaying = active.playWhenReady
-                            if (active.mediaItemCount > 1) active.removeMediaItem(1)
-                            slots.queued = null
-                            releaseMediaSlot(queued)
+                            clearQueuedSlot(active)
                             model.onQueuedNextFailed(queued.video.requestId)
                             active.seekTo(0, resumeAt)
                             active.prepare()

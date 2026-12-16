@@ -10,7 +10,11 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
+import androidx.core.view.allViews
 import androidx.lifecycle.ViewModelProvider
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.ui.PlayerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,6 +30,94 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OfflineDownloadPlaybackTest {
+    @Test fun offlineAutoAdvanceQueuesAndPlaysDownloadedEpisodesAcrossAGap() {
+        val id = System.nanoTime().toULong().toString()
+        val episodes = (1..4).map { Episode("$id$it", it, "第${it}集") }
+        val detail = DramaDetail(id, "离线连播$id", "", "", episodes)
+        val selected = listOf(episodes[0], episodes[2], episodes[3])
+        val cache = File(requireNotNull(Config.str("runtime.data_dir", null)), "stream-cache").apply { mkdirs() }
+        val sources = selected.map { File(cache, "${it.id}_best.resolution.play.mp4") }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var model: HongguoViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[HongguoViewModel::class.java] }
+            val manager = model.downloadManager
+            val format = manager.settings.value.format
+            val settings = model.state.value
+            try {
+                grantLegacyDownloadStoragePermission(InstrumentationRegistry.getInstrumentation().targetContext)
+                writeDownloadFixtureMp4(sources.first(), videoFrames = 100)
+                sources.drop(1).forEach { sources.first().copyTo(it) }
+                runBlocking {
+                    manager.setFormat(DownloadFormat.MP4)
+                    assertEquals(3, manager.enqueue(detail, selected, ""))
+                }
+                await("等待三集下载完成") {
+                    manager.downloads.value.count { it.series.id == id && it.state == DownloadState.COMPLETED } == 3
+                }
+                val records = manager.downloads.value.filter { it.series.id == id }.associateBy { it.episode.index }
+                scenario.onActivity {
+                    model.setPreloadNext(true)
+                    model.setAutoPlayNext(true)
+                    model.openDownloadManager()
+                    model.playDownload(records.getValue(1))
+                }
+                for (number in listOf(3, 4)) {
+                    val target = records.getValue(number)
+                    await("第 ${number} 集应提前入队") { model.state.value.queuedNextVideo?.downloadId == target.id }
+                    val queued = requireNotNull(model.state.value.queuedNextVideo)
+                    assertEquals(target.path, queued.path)
+                    var automaticId: String? = null
+                    val listener = object : Player.Listener {
+                        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) automaticId = mediaItem?.mediaId
+                        }
+                    }
+                    lateinit var player: Player
+                    await("播放器应同时持有当前集和下一集") {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val active = activity.window.decorView.allViews.filterIsInstance<PlayerView>()
+                                .mapNotNull { it.player }.singleOrNull() ?: return@onActivity
+                            if (active.mediaItemCount == 2 && active.getMediaItemAt(1).mediaId == queued.requestId.toString()) {
+                                player = active
+                                ready = true
+                            }
+                        }
+                        ready
+                    }
+                    scenario.onActivity {
+                        player.addListener(listener)
+                        player.seekTo(player.duration - 800L)
+                    }
+                    await("切集后应沿用已排队的请求并继续播放") {
+                        var playing = false
+                        scenario.onActivity {
+                            playing = automaticId == queued.requestId.toString() && player.isPlaying && player.currentPosition > 200
+                        }
+                        playing && model.state.value.video?.requestId == queued.requestId
+                    }
+                    scenario.onActivity { player.removeListener(listener) }
+                    val state = model.state.value
+                    assertTrue(state.offlinePlayback && state.firstFrameRendered && state.lastTransitionAutomatic)
+                    assertEquals(number - 1, state.episodePosition)
+                    assertEquals(target.id, state.activeDownloadId)
+                    assertNull(state.playbackError)
+                }
+                assertNull(model.state.value.queuedNextVideo)
+            } finally {
+                scenario.onActivity {
+                    model.closePlayer()
+                    model.setPreloadNext(settings.preloadNext)
+                    model.setAutoPlayNext(settings.autoPlayNext)
+                }
+                manager.deleteSeries(id)
+                await("清理下载测试文件") { manager.downloads.value.none { it.series.id == id } }
+                runBlocking { manager.setFormat(format) }
+                sources.forEach { it.delete() }
+            }
+        }
+    }
+
     @Test fun completedEpisodeRendersAfterItsPlaybackCacheIsCleared() {
         val fixtureId = System.nanoTime().toULong().toString()
         val first = Episode("${fixtureId}1", 1, "第 1 集")

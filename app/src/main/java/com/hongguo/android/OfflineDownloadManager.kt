@@ -126,6 +126,7 @@ internal class OfflineDownloadManager internal constructor(
 
     private val accessLock = Any()
     private var playbackId: String? = null
+    private var queuedPlaybackId: String? = null
     private val deleting = mutableSetOf<String>()
 
     private val activeJobs = linkedMapOf<String, Job>()
@@ -311,10 +312,14 @@ internal class OfflineDownloadManager internal constructor(
         refreshSummaryAndService()
     }
 
-    /** Protects the currently selected offline file before handing its URI to the player. */
-    fun setPlaybackInUse(id: String?): Boolean = synchronized(accessLock) {
+    /** 在同一把锁下交接当前文件和排队文件，防止连播切换时文件被删除。 */
+    fun setPlaybackInUse(id: String?, queuedId: String? = null): Boolean = synchronized(accessLock) {
         if (id != null && id in deleting) return@synchronized false
+        if (queuedId != null && (queuedId in deleting || find(queuedId)?.state != DownloadState.COMPLETED)) {
+            return@synchronized false
+        }
         playbackId = id
+        queuedPlaybackId = queuedId
         true
     }
 
@@ -336,7 +341,7 @@ internal class OfflineDownloadManager internal constructor(
         var skippedPlaying = false
         synchronized(accessLock) {
             for (id in ids) {
-                if (playbackId == id) {
+                if (playbackId == id || queuedPlaybackId == id) {
                     skippedPlaying = true
                 } else if (deleting.add(id)) {
                     allowed.add(id)
@@ -344,7 +349,7 @@ internal class OfflineDownloadManager internal constructor(
             }
         }
         if (allowed.isEmpty()) {
-            if (skippedPlaying) mutableErrorNotice.value = "正在播放的剧集无法删除，请先退出播放。"
+            if (skippedPlaying) mutableErrorNotice.value = "正在播放或预加载的剧集无法删除，请先退出播放。"
             return
         }
         try {
@@ -395,7 +400,7 @@ internal class OfflineDownloadManager internal constructor(
             if (deleteError != null) {
                 mutableErrorNotice.value = deleteError
             } else if (skippedPlaying) {
-                mutableErrorNotice.value = "已删除其余所选剧集，正在播放的剧集已跳过。"
+                mutableErrorNotice.value = "已删除其余所选剧集，正在播放或预加载的剧集已跳过。"
             }
             startAvailable()
             refreshSummaryAndService()
@@ -476,7 +481,7 @@ internal class OfflineDownloadManager internal constructor(
                 owned && file.isFile && file.length() == current.bytes && current.bytes > 0
             }
         }.getOrDefault(false)
-        if (usable) return@withContext PreparedVideo(current.episode.id, path)
+        if (usable) return@withContext PreparedVideo(current.episode.id, path, downloadId = current.id)
         showError(current.copy(state = DownloadState.FAILED, progress = null), "下载文件已移动、损坏或无法读取，可重试下载。")
         refreshSummaryAndService()
         null

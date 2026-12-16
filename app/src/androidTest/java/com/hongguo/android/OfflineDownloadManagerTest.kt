@@ -64,13 +64,18 @@ class OfflineDownloadManagerTest {
             assertEquals("720p", restoredFirst.quality)
             assertEquals(updated.episodes, restoredFirst.series.episodes)
 
-            assertTrue(manager.setPlaybackInUse(restoredFirst.id))
-            manager.delete(restoredFirst.id)
+            assertTrue(manager.setPlaybackInUse(restoredFirst.id, restored.id))
+            manager.deleteMany(listOf(restoredFirst.id, restored.id))
             assertNotNull(manager.verifiedVideo(restoredFirst))
-            manager.setPlaybackInUse(null)
+            assertEquals(restored.id, manager.verifiedVideo(restored)?.downloadId)
+            assertTrue(manager.setPlaybackInUse(restored.id))
             manager.delete(restoredFirst.id)
             withTimeout(8_000) { manager.downloads.first { rows -> rows.none { it.id == restoredFirst.id } } }
             assertFalse(File(requireNotNull(restoredFirst.path)).exists())
+            assertFalse(manager.setPlaybackInUse(restored.id, restoredFirst.id))
+            manager.delete(restored.id)
+            assertNotNull(manager.verifiedVideo(restored))
+            manager.setPlaybackInUse(null)
 
             File(requireNotNull(restored.path)).writeText("")
             assertNull(manager.verifiedVideo(restored))
