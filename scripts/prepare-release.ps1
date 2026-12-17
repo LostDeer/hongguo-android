@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Apk = 'app/build/outputs/apk/debug/app-debug.apk',
+    [string]$Apk = 'app/build/outputs/apk/release/app-release.apk',
     [string]$OutputDirectory = '../dist',
     [string]$Repository = 'OOIUa/hongguo-android'
 )
@@ -22,6 +22,9 @@ try {
     }
     $code = [long]$Matches[1]
     $version = $Matches[2]
+    if ($badging -match '(?m)^application-debuggable') {
+        throw 'Refusing to publish a debuggable APK. Use the distribution Release build.'
+    }
     if ($version -cnotmatch '^\d+\.\d+\.\d+(\.\d+)?(-beta\.[1-9][0-9]*)?$') {
         throw 'Use a numeric release version or add a suffix such as -beta.1.'
     }
@@ -53,7 +56,33 @@ try {
         sha256 = (Get-FileHash -LiteralPath (Join-Path $output $apkName) -Algorithm SHA256).Hash.ToLowerInvariant()
         sizeBytes = (Get-Item -LiteralPath (Join-Path $output $apkName)).Length
         minSdk = $minimum
-        notes = "### 新增`n- 新增 0.5× 至 3× 无级倍速调节，拖动时实时变速，松手自动保存。支持 0.01× 微调和常用倍速快捷选择。`n- 新增悬浮玻璃卡、滚动刻度尺和单手竖滑三种倍速弹窗，配有开合动画和背景高斯模糊。默认使用悬浮玻璃卡，可在「我的 → 软件设置 → 外观设置」中切换。`n- 电视端支持用遥控器左右键微调倍速，每次调整 0.01×。`n- 首页试看和正片横屏播放时，支持从右侧展开评论，边看边聊。`n`n### 优化`n- 优化沉浸暗场首页的竖屏试看画幅，优先居中等比铺满，裁剪过多时保留完整画面。`n- 优化境外手机号验证码登录，支持粘贴带国际区号的号码，保留中国大陆手机号原有登录流程。`n- 将横屏播放简介底部的「选集」改为「查看详情」，让按钮名称与实际操作一致。`n`n### 修复`n- 修复首页横屏试看画面偏离播放区域中心的问题。`n- 修复首页回滑时预览画面与恢复播放后的画面不对齐的问题。`n- 修复发现页切换至「AI 剧」时标题抖动、缩放不连贯的问题。"
+        notes = @'
+### 新增
+- 新增短剧离线下载，可按集数和画质下载，支持后台下载、暂停、继续和批量管理。播放已下载的分集时优先使用本地文件。
+- 首页新增「真人剧」频道，发现页可左右滑动切换短剧、漫剧和 AI 剧。
+- 片单新增「概览」和「追更」，可查看连载更新、批量取消追更，并自定义四个频道的顺序。
+- 「我的」新增观看统计，可查看每日观看时长、连续观看天数和近 16 周热力图。
+- 新增 0.5× 至 3× 无级调速，可按 0.01× 微调，支持三种倍速面板和长按下滑锁定倍速。
+- 拖动进度条可实时预览画面，超过 30 集的剧可按每 30 集分段选集。
+- 播放器支持切换「原始比例」和「等比铺满」，并记住上次选择。
+- 电视端新增遥控器拼音键盘，播放时可用左右键微调倍速。
+
+### 优化
+- 沉浸暗场首页可按观看进度续播，开启自动连播后可接着看下一集。推荐预加载可单独关闭。
+- 横屏时评论从右侧展开，按住亮度或音量按钮上下滑动即可调节。
+- 横竖屏均可直接切换弹幕设置、清晰度和倍速面板，调速时画面保持清晰。
+- 改进云端收藏和取消收藏，支持在预约榜直接预约或取消预约真人剧，也可从新剧日历和「我的预约」取消预约。
+- 优化境外手机号验证码登录，支持粘贴带国际区号的号码。
+- 改善深色模式下搜索框、上新日历和热门榜单的显示，优化频道切换动画。
+
+### 修复
+- 修复部分分集因播放信息为空而无法开始播放的问题。
+- 修复退到桌面或锁屏后无法连播、自动切集后偶尔无声的问题。
+- 修复部分剧集声音偏小、进入全屏时音量突增和退出播放时偶发爆音的问题。
+- 修复返回首页后试看进度丢失、回滑画面错位和横屏试看不居中的问题。
+- 修复竖屏切集误调进度、收起评论误触播放和弹幕周期性卡顿的问题。
+- 修复搜索联想词被遮挡、电视端搜索无法唤起系统输入法的问题。
+'@
         publishedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
     $utf8 = New-Object System.Text.UTF8Encoding($false)
