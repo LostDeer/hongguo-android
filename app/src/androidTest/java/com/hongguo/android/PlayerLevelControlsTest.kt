@@ -4,8 +4,10 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -25,6 +27,46 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PlayerLevelControlsTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun onlineSeasonChangeKeepsBrightnessUntilPlayerCloses() =
+        checkSeasonBrightness(offline = false)
+
+    @Test fun offlineSeasonChangeKeepsBrightnessUntilPlayerCloses() =
+        checkSeasonBrightness(offline = true)
+
+    private fun checkSeasonBrightness(offline: Boolean) {
+        val first = DramaDetail("s1", "第一季", "", "", listOf(Episode("e1", 1, ""), Episode("e2", 2, "")))
+        val next = DramaDetail("s2", "第二季", "", "", listOf(Episode("e3", 1, "")))
+        val state = mutableStateOf(HongguoUiState(
+            detail = first, episodePosition = first.episodes.lastIndex, playerOpen = true, offlinePlayback = offline,
+        ))
+        val original = compose.runOnIdle { compose.activity.window.attributes.screenBrightness }
+        val adjusted = if (original > .5f) .32f else .68f
+        compose.activityRule.scenario.onActivity { activity ->
+            val model = ViewModelProvider(activity)[HongguoViewModel::class.java]
+            activity.setContent {
+                HongguoTheme(applyToWindow = false) {
+                    EpisodePlayerScreen(state.value, model, active = state.value.playerOpen)
+                }
+            }
+        }
+        rotate(landscape = true)
+        val brightness = compose.onNodeWithTag("player_brightness")
+        val slider = compose.onNodeWithTag("player_brightness_slider")
+        brightness.assertIsDisplayed().performTouchInput { click() }
+        slider.assertIsDisplayed().performSemanticsAction(SemanticsActions.SetProgress) { it(adjusted) }
+        compose.runOnIdle {
+            assertEquals(adjusted, compose.activity.window.attributes.screenBrightness, .001f)
+            state.value = state.value.copy(detail = next, episodePosition = 0,
+                lastTransitionAutomatic = true, episodeTransitionToken = 1L)
+        }
+        compose.onNodeWithText(next.title).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(adjusted, compose.activity.window.attributes.screenBrightness, .001f) }
+        brightness.performTouchInput { click() }
+        assertEquals(adjusted, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current, .001f)
+        compose.runOnIdle { state.value = state.value.copy(playerOpen = false) }
+        compose.runOnIdle { assertEquals(original, compose.activity.window.attributes.screenBrightness, .001f) }
+    }
 
     @Test fun sideButtonsAreLandscapeOnlyAndAdjustLevelsWithoutPaging() {
         val episodes = (1..2).map { Episode(it.toString(), it, "第 $it 集") }

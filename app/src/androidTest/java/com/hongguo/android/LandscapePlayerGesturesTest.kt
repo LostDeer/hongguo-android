@@ -58,7 +58,7 @@ class LandscapePlayerGesturesTest {
             }
         }
         compose.onNodeWithTag("landscape_gesture_layer").performTouchInput {
-            swipe(Offset(width * .18f, height * .65f), Offset(width * .18f, height * .35f), durationMillis = 200)
+            swipe(Offset(width * .16f, height * .65f), Offset(width * .16f, height * .35f), durationMillis = 200)
         }
         compose.runOnIdle {
             assertTrue(events.isNotEmpty())
@@ -71,7 +71,7 @@ class LandscapePlayerGesturesTest {
         }
         events.clear()
         compose.onNodeWithTag("landscape_gesture_layer").performTouchInput {
-            swipe(Offset(width * .82f, height * .35f), Offset(width * .82f, height * .65f), durationMillis = 200)
+            swipe(Offset(width * .84f, height * .35f), Offset(width * .84f, height * .65f), durationMillis = 200)
         }
         compose.runOnIdle {
             assertTrue(events.isNotEmpty())
@@ -99,8 +99,8 @@ class LandscapePlayerGesturesTest {
         }
         val surface = compose.onNodeWithTag("landscape_gesture_layer")
         surface.performTouchInput {
-            down(Offset(width * .25f, height * .70f))
-            moveTo(Offset(width * .25f, height * .50f))
+            down(Offset(width * .19f, height * .70f))
+            moveTo(Offset(width * .19f, height * .50f))
             moveTo(Offset(width * .90f, height * .30f))
         }
         compose.runOnIdle {
@@ -111,7 +111,7 @@ class LandscapePlayerGesturesTest {
         }
         surface.performTouchInput { up() }
         surface.performTouchInput {
-            swipe(Offset(width * .75f, height * .30f), Offset(width * .75f, height * .70f), durationMillis = 200)
+            swipe(Offset(width * .81f, height * .30f), Offset(width * .81f, height * .70f), durationMillis = 200)
         }
         compose.runOnIdle { assertEquals(listOf(1, -1), drags.filterIsInstance<LandscapeEpisodeDrag.Release>().map { it.direction }) }
         surface.performTouchInput {

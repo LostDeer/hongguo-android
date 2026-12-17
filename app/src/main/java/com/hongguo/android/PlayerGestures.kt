@@ -174,7 +174,7 @@ internal fun landscapeGestureMayStart(
     downX >= leftEdge && downX <= width - rightEdge &&
     downY >= topEdge && downY <= height - bottomEdge
 
-internal const val LandscapeGestureSideFraction = 0.20f
+internal const val LandscapeGestureSideFraction = 0.175f
 
 /** 纵向手势按起点分区，横向手势在三个区域共用同一设置。 */
 internal fun resolveLandscapeGestureKind(

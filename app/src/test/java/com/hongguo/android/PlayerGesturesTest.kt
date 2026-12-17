@@ -72,24 +72,25 @@ class PlayerGesturesTest {
         assertFalse(landscapeGestureMayStart(500f, 200f, 1000f, 0f, 40f, 40f, 60f, 40f))
     }
 
-    @Test fun landscapeVerticalGesturesSplitAt20And80Percent() {
+    @Test fun landscapeVerticalGesturesReserve65PercentForPaging() {
         val defaults = PlayerGestureSettings()
+        val width = 1000f
         assertEquals(
             LandscapeGestureKind.BRIGHTNESS,
-            resolveLandscapeGestureKind(179f, 900f, 10f, -60f, defaults),
+            resolveLandscapeGestureKind(174f, width, 10f, -60f, defaults),
         )
-        for (start in listOf(180f, 225f, 450f, 675f, 719f)) {
+        for (start in listOf(175f, 190f, 500f, 810f, 824f)) {
             assertEquals(
                 LandscapeGestureKind.SWITCH_EPISODE,
-                resolveLandscapeGestureKind(start, 900f, 10f, -60f, defaults),
+                resolveLandscapeGestureKind(start, width, 10f, -60f, defaults),
             )
         }
         assertEquals(
             LandscapeGestureKind.VOLUME,
-            resolveLandscapeGestureKind(720f, 900f, 10f, -60f, defaults),
+            resolveLandscapeGestureKind(825f, width, 10f, -60f, defaults),
         )
-        for (start in listOf(100f, 450f, 800f)) {
-            assertEquals(LandscapeGestureKind.HORIZONTAL_SEEK, resolveLandscapeGestureKind(start, 900f, 80f, 12f, defaults))
+        for (start in listOf(100f, 500f, 900f)) {
+            assertEquals(LandscapeGestureKind.HORIZONTAL_SEEK, resolveLandscapeGestureKind(start, width, 80f, 12f, defaults))
         }
     }
 

@@ -211,6 +211,8 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
         val original = activity.requestedOrientation
         onDispose { activity.requestedOrientation = original }
     }
+    // 亮度跟随整个播放页，换季重建 EpisodePager 时保留，退出播放页时再恢复。
+    val brightnessController = rememberPlayerBrightnessController(active)
     // 离线跨季继续使用原播放器和画面，避免释放刚刚自动切入的队列项。
     key(if (state.offlinePlayback) null else detail.id) {
         EpisodePager(
@@ -218,6 +220,7 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
             model = model,
             detail = detail,
             accountModel = accountModel,
+            brightnessController = brightnessController,
             active = active,
             portraitImmersive = portraitImmersive,
             onPortraitImmersiveChange = { portraitImmersive = it },
@@ -313,6 +316,7 @@ private enum class PlayerPopup { SPEED, QUALITY, DANMAKU }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail: DramaDetail, accountModel: AccountViewModel?,
+                         brightnessController: PlayerBrightnessController,
                          active: Boolean, portraitImmersive: Boolean, onPortraitImmersiveChange: (Boolean) -> Unit,
                          onCommentsLogin: () -> Unit) {
     if (detail.episodes.isEmpty()) return
@@ -346,7 +350,6 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     var cleanScreen by rememberSaveable(detail.id) { mutableStateOf(false) }
     // Where a sideways drag across the picture began; non-null while that drag moves the progress.
     var dragSeekFrom by remember(state.video?.requestId) { mutableStateOf<Long?>(null) }
-    val brightnessController = rememberPlayerBrightnessController(active)
     val volumeController = rememberPlayerVolumeController()
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     // Full screen: the drama's details beside the title instead of leaving the player for its page.
