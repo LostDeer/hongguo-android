@@ -1012,7 +1012,8 @@ internal fun ImmersiveVideoHost(handoff: ImmersivePlaybackHandoff, content: @Com
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifier, keepContentOnReset: Boolean = false,
-                          handoff: ImmersivePlaybackHandoff? = null, aspectMode: PlayerAspectMode = PlayerAspectMode.FIT) {
+                          handoff: ImmersivePlaybackHandoff? = null, aspectMode: PlayerAspectMode = PlayerAspectMode.FIT,
+                          onView: ((PlayerView?) -> Unit)? = null) {
     AndroidView(factory = { context ->
         PlayerView(context).apply {
             useController = false
@@ -1024,13 +1025,16 @@ internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifi
         view.resizeMode = when (aspectMode) {
             PlayerAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
             PlayerAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            PlayerAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
         }
         view.setKeepContentOnPlayerReset(keepContentOnReset)
         if (view.player !== playback.player) view.player = playback.player
         handoff?.bindSurfaceView(view)
+        onView?.invoke(view)
         view.keepScreenOn = playback.isPlaying
     }, onRelease = {
         handoff?.unbindSurfaceView(it)
+        onView?.invoke(null)
         it.player = null
         it.keepScreenOn = false
     }, modifier = modifier.testTag("player_view"))

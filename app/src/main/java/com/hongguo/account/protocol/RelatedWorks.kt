@@ -60,12 +60,18 @@ class RelatedWorksClient internal constructor(http: OkHttpClient, private val ho
     }
 }
 
+/** Only the current season has no related card. */
+internal data class SeasonChoice(val number: Int, val work: RelatedWork?)
+
 object RelatedWorks {
     /** Observed on 2026-11-04: 1004/1007 and 1/1002 are the on-line/upcoming pairs of the two playable drama families. */
     private val ONLINE_TYPES = setOf(1, 1004)
     private val UPCOMING_TYPES = setOf(1002, 1007)
     private val SEASON_DIGITS = Regex("第(\\d{1,3})[季部]")
     private val SEASON_CHINESE = Regex("第([一二两三四五六七八九十]{1,4})[季部]")
+    private val SEASON_LABEL = Regex("""第[0-9零〇一二两三四五六七八九十百千万]+[季部]""")
+    private val SAME_IP = Regex("""同\s*IP""", RegexOption.IGNORE_CASE)
+    private const val MAX_SEASON = 999 // Same three-digit limit as SEASON_DIGITS.
 
     internal fun parseSeasonNumber(text: String): Int {
         SEASON_DIGITS.find(text)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
@@ -120,12 +126,11 @@ object RelatedWorks {
                 if (id == currentId || !id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) return@mapNotNull null
                 if (!upcoming && (type !in ONLINE_TYPES || row.optBoolean("disable_play") || episodes == 0)) return@mapNotNull null
                 val tag = row.optJSONObject("tag_info")?.str("text").orEmpty().trim()
-                val rawIndex = row.optInt("season_index").coerceAtLeast(0)
-                val sameIp = tag.equals("同IP", ignoreCase = true)
+                val rawIndex = row.str("season_index").toIntOrNull()?.takeIf { it in 1..MAX_SEASON }
                 val seasonNumber = when {
-                    sameIp -> 0
+                    SAME_IP.containsMatchIn(tag) -> 0
                     else -> parseSeasonNumber(tag).takeIf { it > 0 }
-                        ?: rawIndex.takeIf { it > 0 }
+                        ?: rawIndex
                         ?: parseSeasonNumber(title)
                 }
                 val season = tag.ifBlank { seasonNumber.takeIf { it > 0 }?.let { "第${it}季" }.orEmpty() }
@@ -144,18 +149,56 @@ object RelatedWorks {
         return seasons.sortedWith(order) + otherWorks
     }
 
-    /**
-     * The season after the current work. The plan lists every season except the current one, so the current
-     * season is the single gap in the numbering. No gap means the current work is the newest; several gaps are
-     * ambiguous and return null instead of guessing.
-     */
+    /** Zero means no label. Conflicting or invalid labels must not trigger gap inference. */
+    private fun labelledSeason(text: String): Int? {
+        var number = 0
+        for (label in SEASON_LABEL.findAll(text)) {
+            val parsed = parseSeasonNumber(label.value)
+            if (parsed == 0 || (number != 0 && number != parsed)) return null
+            number = parsed
+        }
+        return number
+    }
+
+    /** The plan omits the current work. With N distinct seasons, only one of 1..N+1 can be missing. */
+    private fun inferredCurrent(numbers: Set<Int>): Int? {
+        if (numbers.isEmpty() || numbers.size >= MAX_SEASON) return null
+        val range = 1..(numbers.size + 1)
+        if (numbers.any { it !in range }) return null
+        return range.firstOrNull { it !in numbers }
+    }
+
+    internal fun seasonChoices(currentId: String, currentTitle: String, works: List<RelatedWork>): List<SeasonChoice> {
+        val byId = mutableMapOf<String, Int>()
+        val seasons = mutableMapOf<Int, RelatedWork>()
+        for (work in works) {
+            val id = work.series.id
+            val number = work.seasonNumber
+            if (id.isBlank() || id == currentId || number !in 1..MAX_SEASON || SAME_IP.containsMatchIn(work.season)) continue
+            for (text in listOf(work.season, work.series.title)) {
+                val label = labelledSeason(text) ?: return emptyList()
+                if (label != 0 && label != number) return emptyList()
+            }
+            val previous = byId.put(id, number)
+            if (previous != null) {
+                if (previous != number) return emptyList()
+                continue
+            }
+            if (seasons.put(number, work) != null) return emptyList()
+        }
+        if (seasons.isEmpty()) return emptyList()
+        val label = labelledSeason(currentTitle) ?: return emptyList()
+        val current = if (label > 0) label else inferredCurrent(seasons.keys) ?: return emptyList()
+        if (current in seasons) return emptyList()
+        return (seasons.keys + current).sorted().map { SeasonChoice(it, seasons[it]) }
+    }
+
+    /** 标题明确时只取紧邻的下一季，未标季数时沿用选季列表的缺口推断。 */
     fun nextSeason(works: List<RelatedWork>, currentTitle: String = ""): RelatedWork? {
-        val explicitSeason = parseSeasonNumber(currentTitle)
-        if (explicitSeason > 0) return works.firstOrNull { it.seasonNumber == explicitSeason + 1 }
+        val label = labelledSeason(currentTitle) ?: return null
+        if (label > 0) return works.firstOrNull { it.seasonNumber == label + 1 }
         val seasons = works.filter { it.seasonNumber > 0 }.associateBy { it.seasonNumber }
-        val newest = seasons.keys.maxOrNull() ?: return null
-        if (newest - seasons.size != 1) return null
-        val current = (1..newest).first { it !in seasons }
+        val current = inferredCurrent(seasons.keys) ?: return null
         return seasons[current + 1]
     }
 }

@@ -94,9 +94,10 @@ internal fun MyScreen(
     updateModel: UpdateViewModel,
     onOpenAccountSection: (AccountSection) -> Unit,
     accountName: String? = null,
-    accountStatus: String = "登录后查看收藏、历史与预约",
+    accountStatus: String = "登录后查看账号收藏、历史与预约",
     accountAvatar: String? = null,
     accountSignedIn: Boolean = false,
+    accountRecovering: Boolean = false,
 ) {
     val openSettings = { model.selectTab(AppTab.SETTINGS) }
     val openAbout = { model.selectTab(AppTab.ABOUT) }
@@ -109,6 +110,7 @@ internal fun MyScreen(
             accountStatus = accountStatus,
             accountAvatar = accountAvatar,
             signedIn = accountSignedIn,
+            recovering = accountRecovering,
             onAccount = { onOpenAccountSection(AccountSection.FAVORITES) },
             onOpenAccountSection = onOpenAccountSection,
         )
@@ -198,6 +200,7 @@ private fun RefinedAccountCard(
     accountStatus: String,
     accountAvatar: String?,
     signedIn: Boolean,
+    recovering: Boolean,
     onAccount: () -> Unit,
     onOpenAccountSection: (AccountSection) -> Unit,
 ) {
@@ -250,7 +253,7 @@ private fun RefinedAccountCard(
 
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
-                        text = accountName ?: "登录红果账号",
+                        text = accountName ?: if (recovering) "本机红果账号" else "登录红果账号",
                         color = Ink,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -279,7 +282,11 @@ private fun RefinedAccountCard(
                     color = if (signedIn) Cream else SoftOrange,
                 ) {
                     Text(
-                        text = if (signedIn) "我的账号" else "去登录",
+                        text = when {
+                            signedIn -> "我的账号"
+                            recovering -> "恢复账号"
+                            else -> "去登录"
+                        },
                         color = if (signedIn) Ink else AccentInk,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -288,11 +295,9 @@ private fun RefinedAccountCard(
                 }
             }
 
-            if (signedIn) {
-                HorizontalDivider(color = Line, modifier = Modifier.padding(horizontal = 16.dp))
-                AccountShortcut("我的预约", Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("my_reservations")) {
-                    onOpenAccountSection(AccountSection.RESERVATIONS)
-                }
+            HorizontalDivider(color = Line, modifier = Modifier.padding(horizontal = 16.dp))
+            AccountShortcut("我的预约", Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("my_reservations")) {
+                onOpenAccountSection(AccountSection.RESERVATIONS)
             }
         }
     }

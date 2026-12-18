@@ -48,9 +48,10 @@ internal val PlaybackQualities = listOf("", "480p", "720p", "1080p")
 
 internal fun playbackQualityLabel(quality: String): String = quality.ifEmpty { "自动" }
 
-enum class PlayerAspectMode(val key: String, val label: String) {
-    FIT("fit", "原始比例"),
-    ZOOM("zoom", "等比铺满");
+enum class PlayerAspectMode(val key: String, val label: String, val hint: String) {
+    FIT("fit", "原始比例", "完整显示，可能留边"),
+    ZOOM("zoom", "等比铺满", "保持比例，可能裁切"),
+    FILL("fill", "拉伸填充", "不裁切，画面可能变形");
 
     companion object {
         fun fromKey(key: String?): PlayerAspectMode = entries.firstOrNull { it.key == key } ?: FIT
@@ -137,7 +138,7 @@ internal fun RoundedPlayIcon(
     }
 }
 
-/** Ultra-thin 2dp portrait progress bar that thickens to 4dp with a circular thumb while dragging. */
+/** Keep a visible scrub handle below the two floating controls, enlarging it during a drag. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ThinPortraitSeekBar(
@@ -156,22 +157,10 @@ internal fun ThinPortraitSeekBar(
         onValueChangeFinished = onValueChangeFinished,
         enabled = enabled,
         interactionSource = interactions,
-        modifier = modifier.fillMaxWidth().height(26.dp),
-        thumb = {
-            Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
-                if (dragging) {
-                    Box(
-                        Modifier.size(12.dp)
-                            .shadow(3.dp, CircleShape)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                    )
-                }
-            }
-        },
+        modifier = modifier.fillMaxWidth().height(24.dp),
+        thumb = { Box(Modifier.size(12.dp)) },
         track = { slider ->
-            val accent = Orange
-            val trackHeight = if (dragging) 4.dp else 2.dp
+            val trackHeight = if (dragging) 4.dp else 3.dp
             Canvas(Modifier.fillMaxWidth().height(trackHeight)) {
                 val corners = CornerRadius(size.height / 2f)
                 drawRoundRect(Color.White.copy(alpha = .24f), cornerRadius = corners)
@@ -181,10 +170,14 @@ internal fun ThinPortraitSeekBar(
                     cornerRadius = corners,
                 )
                 drawRoundRect(
-                    if (dragging) accent else Color.White.copy(alpha = if (enabled) .92f else .35f),
+                    if (enabled) CoralGlow else Color.White.copy(alpha = .35f),
                     size = Size(size.width * slider.value.coerceIn(0f, 1f), size.height),
                     cornerRadius = corners,
                 )
+                if (enabled) {
+                    drawCircle(Color.White, (if (dragging) 6.dp else 4.dp).toPx(),
+                        center = Offset(size.width * slider.value.coerceIn(0f, 1f), center.y))
+                }
             }
         },
     )

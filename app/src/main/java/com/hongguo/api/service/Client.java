@@ -731,9 +731,12 @@ public final class Client {
         return result;
     }
 
-    /** 从搜索响应取编号为 [seriesId] 的预约卡片：{@code text} 为官方文案，{@code publish_at} 为毫秒时间（0 表示未给）。 */
-    static Map<String, Object> parseUpcomingRelease(Map<String, Object> response, String seriesId) {
+    /** 只读取预约编号完全相同的卡片。可播作品编号可能不同，必须由预约卡自身明确给出。 */
+    public static Map<String, Object> parseUpcomingRelease(Map<String, Object> response, String seriesId) {
         if (response == null) return null;
+        Set<String> linkedSeries = new LinkedHashSet<>();
+        String text = "";
+        long stamp = 0;
         for (Object tab : Json.optArr(response.get("search_tabs"))) {
             Map<String, Object> tabObj = Json.optObj(tab);
             if (tabObj == null) continue;
@@ -743,22 +746,36 @@ public final class Client {
                 for (Object item : Json.optArr(cellObj.get("subscribe_items"))) {
                     Map<String, Object> row = Json.optObj(item);
                     if (row == null) continue;
-                    String id = Json.optStr(row.get("item_id_str"), "");
-                    if (id.isEmpty()) id = Json.optStr(row.get("item_id"), "");
-                    if (!seriesId.equals(id.trim())) continue;
-                    String text = Json.optStr(row.get("sub_info"), "").replaceAll("\\s+", " ").trim();
-                    if (text.length() > 40) text = text.substring(0, 40);
-                    long stamp = Math.max(0, Json.optLong(row.get("schedule_publish_time"), 0));
-                    if (stamp > 0 && stamp <= 9_999_999_999L) stamp *= 1000;
-                    if (text.isEmpty() && stamp == 0) return null;
-                    Map<String, Object> out = Json.obj();
-                    out.put("text", text);
-                    out.put("publish_at", stamp);
-                    return out;
+                    if (!seriesId.equals(reservationId(row, "item_id"))) continue;
+                    for (Map<String, Object> source : Arrays.asList(row, Json.optObj(row.get("subscribe_data")),
+                            Json.optObj(row.get("video_data")))) {
+                        if (source == null) continue;
+                        String linked = reservationId(source, "series_id");
+                        if (!linked.isEmpty()) linkedSeries.add(linked);
+                    }
+                    if (text.isEmpty() && stamp == 0) {
+                        text = Json.optStr(row.get("sub_info"), "").replaceAll("\\s+", " ").trim();
+                        if (text.length() > 40) text = text.substring(0, 40);
+                        stamp = Math.max(0, Json.optLong(row.get("schedule_publish_time"), 0));
+                        if (stamp > 0 && stamp <= 9_999_999_999L) stamp *= 1000;
+                    }
                 }
             }
         }
-        return null;
+        if (text.isEmpty() && stamp == 0 && linkedSeries.isEmpty()) return null;
+        Map<String, Object> out = Json.obj();
+        out.put("text", text);
+        out.put("publish_at", stamp);
+        if (linkedSeries.size() == 1) out.put("series_id", linkedSeries.iterator().next());
+        if (linkedSeries.size() > 1) out.put("series_conflict", true);
+        return out;
+    }
+
+    private static String reservationId(Map<String, Object> row, String key) {
+        String exact = String.valueOf(row.get(key + "_str")).trim();
+        if (exact.matches("[1-9][0-9]{0,29}")) return exact;
+        String raw = String.valueOf(row.get(key)).trim();
+        return raw.matches("[1-9][0-9]{0,29}") ? raw : "";
     }
 
     public static Map<String, Object> getEpisodes(String seriesId) throws Exception {
@@ -887,13 +904,18 @@ public final class Client {
 
     /** cell/change ignores offset; continue with filter_ids (hongguo-web 1b00f06, MIT). */
     public static RankPage rankPage(String board, int limit, int offsetArg) throws Exception {
+        return rankPage(board, limit, offsetArg, null);
+    }
+
+    /** A new round starts with this channel's recent IDs as upstream hints only. */
+    public static RankPage rankPage(String board, int limit, int offsetArg, List<String> historyIds) throws Exception {
         int size = Math.max(1, Math.min(limit <= 0 ? 30 : limit, 100));
         int start = Math.max(0, offsetArg);
         String key = Safeguards.cacheKey("rank-round-v3", board);
         RankRound round;
         synchronized (RANK_LOCK) {
             Object cached = Safeguards.cacheGet(key);
-            if (start == 0) round = new RankRound();
+            if (start == 0) round = new RankRound(historyIds);
             else if (cached instanceof RankRound) round = (RankRound) cached;
             else throw new IOException("漫剧榜单分页已过期，请刷新");
             Safeguards.cacheSet(key, round, 600);
@@ -920,17 +942,23 @@ public final class Client {
     interface RankFetch { Map<String, Object> read(List<String> filters) throws Exception; }
 
     static final class RankRound {
+        private static final int FILTER_LIMIT = 200;
+        private final List<String> history;
         final List<Object> rows = new ArrayList<>();
         final Set<String> seen = new LinkedHashSet<>();
         boolean hasMore = true;
+
+        RankRound() { this(null); }
+
+        RankRound(List<String> historyIds) {
+            history = requestFilterIds(null, historyIds, FILTER_LIMIT);
+        }
 
         synchronized RankPage page(int start, int size, RankFetch fetch) throws Exception {
             if (start < 0 || start > rows.size() || start > 600) throw new IOException("漫剧榜单分页已变化，请刷新");
             for (int attempt = 0; attempt < 4 && hasMore && rows.size() < start + size; attempt++) {
                 if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("请求已取消");
-                List<String> filters = new ArrayList<>(seen);
-                filters = new ArrayList<>(filters.subList(Math.max(0, filters.size() - 200), filters.size()));
-                Map<String, Object> cell = fetch.read(filters);
+                Map<String, Object> cell = fetch.read(requestFilterIds(new ArrayList<>(seen), history, FILTER_LIMIT));
                 if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("请求已取消");
                 DiscoveryAccumulator batch = new DiscoveryAccumulator(0, 120, null, false);
                 batch.consume(rankData(cell));
@@ -1046,7 +1074,7 @@ public final class Client {
         Map<String, String> options = new LinkedHashMap<>();
         options.put("sort", "online_time");
         if (!genre.equals("short_play")) options.put("days", "days_7");
-        Page result = discoveryPage(genre, options, seenIds, start, limit, onlyToday && genre.equals("short_play"), false);
+        Page result = discoveryPage(genre, options, seenIds, start, limit, onlyToday && genre.equals("short_play"), false, null);
         if (firstPage && !result.items.isEmpty()) {
             Safeguards.cacheSet(cacheKey, new Object[]{new ArrayList<>(result.items), result.hasMore, result.nextSkip}, 600);
         }
@@ -1153,9 +1181,15 @@ public final class Client {
      */
     public static Page browsePage(String genre, Map<String, String> opts,
                                   List<String> seenIds, int skip) throws Exception {
+        return browsePage(genre, opts, seenIds, skip, null);
+    }
+
+    /** Current-round IDs are excluded locally. Older IDs remain available for the caller's fallback. */
+    public static Page browsePage(String genre, Map<String, String> opts,
+                                  List<String> seenIds, int skip, List<String> historyIds) throws Exception {
         Map<String, String> options = opts == null ? java.util.Collections.emptyMap() : opts;
         int limit = Math.max(1, Math.min(Json.optInt(options.get("limit"), 60), 120));
-        return discoveryPage(genre, options, seenIds, Math.max(0, skip), limit, false, false);
+        return discoveryPage(genre, options, seenIds, Math.max(0, skip), limit, false, false, historyIds);
     }
 
     /** The calendar exposes a retry when a response cannot establish a valid next page or end. */
@@ -1167,12 +1201,13 @@ public final class Client {
         options.put("sort", "online_time");
         if (recent14) options.put("days", "days_14");
         else if (!onlyToday) options.put("days", "days_7");
-        return discoveryPage(genre, options, seenIds, Math.max(0, skip), limit, onlyToday, true);
+        return discoveryPage(genre, options, seenIds, Math.max(0, skip), limit, onlyToday, true, null);
     }
 
     /** A single bounded native-page request. Offset counts consumed upstream records, not visible cards. */
     private static Page discoveryPage(String genre, Map<String, String> opts, List<String> seenIds,
-                                      int skip, int limit, boolean onlyToday, boolean calendar) throws Exception {
+                                      int skip, int limit, boolean onlyToday, boolean calendar,
+                                      List<String> historyIds) throws Exception {
         String[] gv = GENRES.get(genre);
         if (gv == null) throw new IllegalArgumentException("无效的内容分类");
         Map<String, Object> select = Json.obj();
@@ -1189,7 +1224,7 @@ public final class Client {
         for (int requests = 0; requests < 4; requests++) {
             if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("请求已取消");
             Map<String, Object> body = Json.obj();
-            body.put("filter_ids", String.join(",", page.shown));
+            body.put("filter_ids", String.join(",", page.filters(historyIds)));
             body.put("req_scene", gv[0]);
             body.put("offset", page.cursor);
             body.put("need_selector_panel", false);
@@ -1206,10 +1241,26 @@ public final class Client {
         return page.result();
     }
 
+    /** Both inputs are oldest first. Current-round IDs take precedence over earlier rounds. */
+    private static List<String> requestFilterIds(List<String> current, List<String> history, int limit) {
+        LinkedHashSet<String> tail = new LinkedHashSet<>();
+        for (List<String> ids : Arrays.asList(current, history)) {
+            if (ids == null) continue;
+            for (int i = ids.size() - 1; i >= 0 && tail.size() < limit; i--) {
+                String id = ids.get(i);
+                if (validSeriesId(id)) tail.add(id);
+            }
+        }
+        List<String> filters = new ArrayList<>(tail);
+        java.util.Collections.reverse(filters);
+        return filters;
+    }
+
     /** Pure cursor/page state used by offline protocol regression tests. */
     static final class DiscoveryAccumulator {
+        private static final int FILTER_LIMIT = 180;
         final List<Object> items = new ArrayList<>();
-        final List<String> shown = new ArrayList<>();
+        final List<String> shown;
         final Set<String> seen = new LinkedHashSet<>();
         final int start;
         final int limit;
@@ -1228,18 +1279,13 @@ public final class Client {
             this.limit = Math.max(1, Math.min(limit, 120));
             this.onlyToday = onlyToday;
             this.calendar = calendar;
-            if (seenIds != null) {
-                // Retain the newest occurrence and bound the upstream filter_ids payload.
-                LinkedHashSet<String> tail = new LinkedHashSet<>();
-                for (int i = seenIds.size() - 1; i >= 0 && tail.size() < 180; i--) {
-                    String id = seenIds.get(i);
-                    if (validSeriesId(id)) tail.add(id);
-                }
-                shown.addAll(tail);
-                java.util.Collections.reverse(shown);
-                seen.addAll(shown);
-                if (calendar) seen.addAll(seenIds);
-            }
+            shown = requestFilterIds(seenIds, null, FILTER_LIMIT);
+            seen.addAll(shown);
+            if (calendar && seenIds != null) seen.addAll(seenIds);
+        }
+
+        List<String> filters(List<String> historyIds) {
+            return historyIds == null || historyIds.isEmpty() ? shown : requestFilterIds(shown, historyIds, FILTER_LIMIT);
         }
 
         boolean consume(Map<String, Object> data) {
@@ -1272,7 +1318,7 @@ public final class Client {
                 if (!added) continue;
                 newRecords++;
                 shown.add(id);
-                if (shown.size() > 180) shown.remove(0);
+                if (shown.size() > FILTER_LIMIT) shown.remove(0);
                 if (onlyToday && !today) continue;
                 List<String> categories = parseCategories(item.get("category_schema"));
                 if (categories.isEmpty()) {
